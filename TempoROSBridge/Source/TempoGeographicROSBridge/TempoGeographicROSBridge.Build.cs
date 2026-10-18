@@ -8,8 +8,6 @@ public class TempoGeographicROSBridge : TempoModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		OptimizeCode = CodeOptimization.Never;
-
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
