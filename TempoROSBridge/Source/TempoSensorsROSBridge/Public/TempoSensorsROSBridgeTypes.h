@@ -6,10 +6,13 @@
 
 struct FTempoCameraInfo
 {
-	FTempoCameraInfo(const FTempoCameraIntrinsics& IntrinsicsIn, const FString& FrameIdIn, float TimestampIn)
-		: Intrinsics(IntrinsicsIn), FrameId(FrameIdIn), Timestamp(TimestampIn) {}
+	FTempoCameraInfo(const FTempoCameraIntrinsics& IntrinsicsIn, const FTempoLensParameters& LensIn, const FString& FrameIdIn, float TimestampIn)
+		: Intrinsics(IntrinsicsIn), Lens(LensIn), FrameId(FrameIdIn), Timestamp(TimestampIn) {}
 
 	FTempoCameraIntrinsics Intrinsics;
+	// Becomes the distortion model and coefficients of the CameraInfo.
+	FTempoLensParameters Lens;
+	// The camera's optical frame, as in the images' headers.
 	FString FrameId;
 	float Timestamp;
 };

@@ -357,6 +357,9 @@ public:
 
 	FTempoCameraIntrinsics GetIntrinsics() const;
 
+	// The lens model and distortion coefficients, as set or calibrated.
+	const FTempoLensParameters& GetLensParameters() const { return LensParameters; }
+
 	/**
 	 * Configure the camera from a calibration: the image size, the focal length and principal point in pixels,
 	 * and the lens. The principal point is in OpenCV's pixel convention, which puts pixel centers on integers,

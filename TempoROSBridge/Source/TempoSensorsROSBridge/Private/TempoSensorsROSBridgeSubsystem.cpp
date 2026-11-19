@@ -207,8 +207,9 @@ void UTempoSensorsROSBridgeSubsystem::UpdatePublishers()
 				const FString CameraInfoTopic = CameraInfoTopicFromBaseTopic(Topic);
 				PossiblyStaleTopics.Remove(CameraInfoTopic);
 
-				FTempoCameraInfo CameraInfoMessage(Camera->GetIntrinsics(),
-					GetDefault<UTempoROSSettings>()->GetFixedFrameName(),
+				// The optical frame published below, as in the images' headers.
+				FTempoCameraInfo CameraInfoMessage(Camera->GetIntrinsics(), Camera->GetLensParameters(),
+					FString::Printf(TEXT("%s/%s/optical"), *Sensor->GetOwnerName(), *Sensor->GetSensorName()),
 					GetWorld()->GetTimeSeconds());
 
 				ROSNode->Publish(CameraInfoTopicFromBaseTopic(Topic), CameraInfoMessage);
