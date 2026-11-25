@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include "TempoServiceProvider.h"
+#include "TempoWriteStats.h"
 
 // gRPC's port_platform.h includes <windows.h> directly. Route it through Unreal's MinWindows.h
 // first so the Windows headers are trimmed and their macros are scrubbed afterwards. gRPC's
@@ -417,6 +418,11 @@ public:
 	virtual bool HandleStreamEvent(bool bOk) override
 	{
 		FScopeLock Lock(&Base::Gate->Mutex);
+		if (WriteIssuedSeconds >= 0.0)
+		{
+			FTempoWriteStats::RecordWriteCompleted(FPlatformTime::Seconds() - WriteIssuedSeconds);
+			WriteIssuedSeconds = -1.0;
+		}
 		if (!bOk || Base::Gate->bClosed || Base::State != FRequestManager::EState::RESPONDING)
 		{
 			// A failed write, or the finish: the game thread releases the request. bWriting stays set, so
@@ -461,6 +467,10 @@ protected:
 		}
 		else
 		{
+			if (FTempoWriteStats::IsEnabled())
+			{
+				FTempoWriteStats::RecordQueuedResponse();
+			}
 			ResponseQueue.Enqueue(TPair<ResponseType, grpc::Status>(Response, Result));
 		}
 	}
@@ -477,7 +487,15 @@ protected:
 			return;
 		}
 		Base::State = FRequestManager::EState::RESPONDING;
+		if (!FTempoWriteStats::IsEnabled())
+		{
+			Base::Responder.Write(Response, static_cast<FRequestManager*>(this));
+			return;
+		}
+		const int64 Bytes = static_cast<int64>(Response.ByteSizeLong());
+		WriteIssuedSeconds = FPlatformTime::Seconds();
 		Base::Responder.Write(Response, static_cast<FRequestManager*>(this));
+		FTempoWriteStats::RecordWrite(Bytes, FPlatformTime::Seconds() - WriteIssuedSeconds);
 	}
 
 	// Under the gate's lock.
@@ -490,6 +508,10 @@ protected:
 	// thread handed over with no response queued, to ask the handler for more. Until it handles it, the stream
 	// is RESPONDING whether or not a write is in flight.
 	bool bHandedOff = false;
+
+	// When the write in flight was issued, while write stats are recording; otherwise negative. Under
+	// the gate's lock.
+	double WriteIssuedSeconds = -1.0;
 };
 
 /**
