@@ -475,7 +475,13 @@ protected:
 		// On a shared-memory stream, the payload is copied into the ring here, once, and what is written or
 		// queued is the small message that refers to it.
 		ResponseType Envelope;
-		const bool bEncoded = SharedMemory && Result.ok() && SharedMemory->Encode(Response, Envelope);
+		bool bEncoded = false;
+		if (SharedMemory && Result.ok())
+		{
+			bEncoded = SharedMemory->Encode(Response, Envelope);
+			// Before the first write, which sends the initial metadata.
+			SharedMemory->Announce(Base::Context);
+		}
 		const ResponseType& ToSend = bEncoded ? Envelope : Response;
 		// Written at once when nothing is in flight or queued: while the handler is being asked, or once the
 		// stream thread has handed the last write's completion to the game thread, which may be running a step
