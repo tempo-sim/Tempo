@@ -546,6 +546,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=4.0, ClampMin=0.0))
 	float MediaExtinctionScale = 1.0f;
 
+	// Participating media: an extra factor on the lidar optical depth of translucent primitives
+	// (Niagara sprites, particles, translucent meshes) only, on top of MediaExtinctionScale. Lets a
+	// sprite effect, whose look is tuned for the camera, carry the optical depth a real dust cloud
+	// has for the lidar without changing what fog does. 1 = what the camera sees.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=20.0, ClampMin=0.0))
+	float MediaTranslucencyExtinctionScale = 1.0f;
+
 	// Participating media (fog, dust, smoke): how much of what a white medium takes out of the beam
 	// comes back to the sensor, as a fraction of a perpendicular surface's return. Each medium's
 	// return is this times its albedo estimate: a sprite's base color luminance (its emissive for

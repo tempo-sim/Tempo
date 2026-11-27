@@ -255,7 +255,7 @@ void MainPS(
 		return;
 	}
 
-	const float OpticalDepth = -log(max(1.0 - Opacity, 1e-4));
+	const float OpticalDepth = -log(max(1.0 - Opacity, 1e-4)) * TempoLidarMediaPass.TranslucencyExtinctionScale;
 	const float Albedo = FragmentAlbedo(MaterialParameters, PixelMaterialInputs);
 	const int2 LocalPos = int2(SvPosition.xy) - TempoLidarMediaPass.ViewRectMin;
 

@@ -31,6 +31,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FTempoLidarMediaTranslucencyPassUniformPara
 	SHADER_PARAMETER(int32, NumBins)
 	SHADER_PARAMETER(float, FirstBinEdge)
 	SHADER_PARAMETER(float, MaxRange)
+	SHADER_PARAMETER(float, TranslucencyExtinctionScale)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FTempoLidarMediaTranslucencyPassUniformParameters, "TempoLidarMediaPass");
@@ -279,6 +280,7 @@ void AddTempoLidarMediaTranslucencyPass(
 	// The same bin geometry the profile and resolve passes use; see MakeBinInputs there.
 	PassUniformParameters->NumBins = ProfileSize.Z;
 	PassUniformParameters->MaxRange = Inputs.Sensor.MaxRange;
+	PassUniformParameters->TranslucencyExtinctionScale = FMath::Max(Inputs.Sensor.TranslucencyExtinctionScale, 0.0f);
 	PassUniformParameters->FirstBinEdge = FMath::Clamp(Inputs.Sensor.FirstBinEdge, 1.0f, Inputs.Sensor.MaxRange * 0.5f);
 
 	FTempoLidarMediaTranslucencyPassParameters* PassParameters = GraphBuilder.AllocParameters<FTempoLidarMediaTranslucencyPassParameters>();

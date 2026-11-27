@@ -1563,6 +1563,7 @@ void UTempoLidar::RenderCapture()
 		Setup.Sensor.MinRange = static_cast<float>(MinDistance);
 		Setup.Sensor.MaxRange = static_cast<float>(MaxDistance);
 		Setup.Sensor.ExtinctionScale = MediaExtinctionScale;
+		Setup.Sensor.TranslucencyExtinctionScale = MediaTranslucencyExtinctionScale;
 		Setup.Sensor.Backscatter = MediaBackscatter;
 		Setup.Sensor.IntensitySaturationDistance = static_cast<float>(IntensitySaturationDistance);
 		Setup.Sensor.bStochastic = bStochasticMediaReturns;
