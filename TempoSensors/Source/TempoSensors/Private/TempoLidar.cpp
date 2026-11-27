@@ -1039,7 +1039,16 @@ namespace
 					{
 						Medium.Distance = Media.MediumRange(static_cast<float>(Read.MaxDistance));
 						Medium.Intensity = Media.MediumIntensity();
-						Medium.ReflectivityByte = Media.MediumReflectivityByte();
+						if (Read.bMediaReflectivityFromReturn)
+						{
+							// What a perpendicular surface at this range returns per unit reflectivity.
+							const float Falloff = static_cast<float>(Read.IntensitySaturationDistance / FMath::Max(Read.IntensitySaturationDistance, static_cast<double>(Medium.Distance)));
+							Medium.ReflectivityByte = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(255.0f * Medium.Intensity / FMath::Max(Falloff, UE_SMALL_NUMBER)), 0, 255));
+						}
+						else
+						{
+							Medium.ReflectivityByte = Media.MediumReflectivityByte();
+						}
 						Medium.Label = Media.MediumLabel();
 						Medium.bValid = Medium.Intensity >= MinDetectableIntensity
 							&& Medium.Distance >= Read.MinDistance && Medium.Distance <= Read.MaxDistance;
@@ -1076,7 +1085,8 @@ namespace
 				AzimuthsData[Idx] = Sample.AzimuthRad;
 				ElevationsData[Idx] = Sample.ElevationRad;
 
-				// A medium echo reports the medium's label and its albedo estimate as reflectivity.
+				// A medium echo reports the medium's label and, as reflectivity, the equivalent surface
+				// reflectivity of its return or its albedo estimate (bMediaReflectivityFromReturn).
 				// For a non-return (Distance == 0) the label and reflectivity are meaningless but
 				// harmless, mirroring how colors are written unconditionally.
 				auto WriteEcho = [&](const FTempoLidarEcho& Echo, float* Distances, float* Intensities, uint32_t* Labels, char* Reflectivities)
@@ -1517,6 +1527,7 @@ void UTempoLidar::RenderCapture()
 				MinDistance, MaxDistance, Tile.BeamSamples, Tile.ImagePlanePixelStep);
 			Slice->ReturnMode = ReturnMode;
 			Slice->MinDetectableIntensity = MinDetectableIntensity;
+			Slice->bMediaReflectivityFromReturn = bMediaReflectivityFromReturn;
 			Slice->RangeNoiseStdDev = RangeNoiseStdDev;
 			Slice->RangeNoiseStdDevFraction = RangeNoiseStdDevFraction;
 			Slice->RangeNoiseStream = LidarRangeNoiseStream(RangeNoiseSeed, SequenceId, static_cast<int32>(&Tile - Tiles));

@@ -550,9 +550,18 @@ protected:
 	// comes back to the sensor, as a fraction of a perpendicular surface's return. Each medium's
 	// return is this times its albedo estimate: a sprite's base color luminance (its emissive for
 	// unlit materials), the fog component's albedo for fog. So dark smoke returns less than white
-	// fog, and a medium echo's reflectivity is that albedo.
+	// fog. See bMediaReflectivityFromReturn for the reflectivity a medium echo reports.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=1.0, ClampMin=0.0))
 	float MediaBackscatter = 0.1f;
+
+	// Participating media (fog, dust, smoke): report a medium echo's reflectivity as the reflectivity
+	// of the perpendicular diffuse surface that would return the same intensity at its range, as a
+	// real lidar's calibrated reflectivity is derived from its return. A medium returns only a small
+	// fraction of what it takes out of the beam (MediaBackscatter), so dust reads ~1 % like a real
+	// sensor's dust echoes. Off, it reports the medium's albedo estimate, which reads as a bright
+	// surface.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia"))
+	bool bMediaReflectivityFromReturn = true;
 
 	// Echoes weaker than this are not reported, whether from a surface seen through participating
 	// media (fog, dust, smoke) or from the medium itself. Only applied when media are simulated.
@@ -674,6 +683,7 @@ struct TLidarTextureReadBase : TTextureReadBase<PixelType>
 	// The sensor model the decode applies to the media results and the mode it reports in.
 	ETempoLidarReturnMode ReturnMode = ETempoLidarReturnMode::Strongest;
 	float MinDetectableIntensity = 0.0f;
+	bool bMediaReflectivityFromReturn = false;
 
 	// Range noise; see UTempoLidar::RangeNoiseStdDev. RangeNoiseStream is LidarRangeNoiseStream for
 	// this read's scan and tile.
