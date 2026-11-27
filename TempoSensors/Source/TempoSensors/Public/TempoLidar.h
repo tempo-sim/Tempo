@@ -563,6 +563,12 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia"))
 	bool bMediaReflectivityFromReturn = true;
 
+	// Participating media (fog, dust, smoke): the label every medium echo reports, so a client can
+	// tell medium echoes from surface echoes. 0 keeps the label of whatever contributed most to the
+	// echo (the fog's or the sprite's own, often unlabeled).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", ClampMin=0, ClampMax=255))
+	int32 MediumEchoLabel = 0;
+
 	// Echoes weaker than this are not reported, whether from a surface seen through participating
 	// media (fog, dust, smoke) or from the medium itself. Only applied when media are simulated.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=1.0, ClampMin=0.0, ClampMax=1.0))
@@ -684,6 +690,7 @@ struct TLidarTextureReadBase : TTextureReadBase<PixelType>
 	ETempoLidarReturnMode ReturnMode = ETempoLidarReturnMode::Strongest;
 	float MinDetectableIntensity = 0.0f;
 	bool bMediaReflectivityFromReturn = false;
+	uint8 MediumEchoLabel = 0;
 
 	// Range noise; see UTempoLidar::RangeNoiseStdDev. RangeNoiseStream is LidarRangeNoiseStream for
 	// this read's scan and tile.

@@ -1049,7 +1049,7 @@ namespace
 						{
 							Medium.ReflectivityByte = Media.MediumReflectivityByte();
 						}
-						Medium.Label = Media.MediumLabel();
+						Medium.Label = Read.MediumEchoLabel != 0 ? Read.MediumEchoLabel : Media.MediumLabel();
 						Medium.bValid = Medium.Intensity >= MinDetectableIntensity
 							&& Medium.Distance >= Read.MinDistance && Medium.Distance <= Read.MaxDistance;
 					}
@@ -1528,6 +1528,7 @@ void UTempoLidar::RenderCapture()
 			Slice->ReturnMode = ReturnMode;
 			Slice->MinDetectableIntensity = MinDetectableIntensity;
 			Slice->bMediaReflectivityFromReturn = bMediaReflectivityFromReturn;
+			Slice->MediumEchoLabel = static_cast<uint8>(FMath::Clamp(MediumEchoLabel, 0, 255));
 			Slice->RangeNoiseStdDev = RangeNoiseStdDev;
 			Slice->RangeNoiseStdDevFraction = RangeNoiseStdDevFraction;
 			Slice->RangeNoiseStream = LidarRangeNoiseStream(RangeNoiseSeed, SequenceId, static_cast<int32>(&Tile - Tiles));
