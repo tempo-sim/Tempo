@@ -101,6 +101,9 @@ struct FTempoLidarMediaSensorInputs
 	// Extra factor on the optical depth of translucent primitives (sprites, particles), on top of
 	// ExtinctionScale, so dust and smoke can be tuned without changing what fog does.
 	float TranslucencyExtinctionScale = 1.0f;
+	// Factor on the albedo estimate of translucent primitives (their color luminance), saturated
+	// at 1, so a sprite effect can carry a near-infrared albedo other than its visible one.
+	float TranslucencyAlbedoScale = 1.0f;
 	// The backscatter of a white medium toward the sensor, as a fraction of a perpendicular surface's
 	// return. Each bin's return is this times the bin's albedo.
 	float Backscatter = 0.1f;

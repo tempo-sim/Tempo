@@ -256,7 +256,7 @@ void MainPS(
 	}
 
 	const float OpticalDepth = -log(max(1.0 - Opacity, 1e-4)) * TempoLidarMediaPass.TranslucencyExtinctionScale;
-	const float Albedo = FragmentAlbedo(MaterialParameters, PixelMaterialInputs);
+	const float Albedo = saturate(FragmentAlbedo(MaterialParameters, PixelMaterialInputs) * TempoLidarMediaPass.TranslucencyAlbedoScale);
 	const int2 LocalPos = int2(SvPosition.xy) - TempoLidarMediaPass.ViewRectMin;
 
 #if PARTICLE_SPRITE_FACTORY

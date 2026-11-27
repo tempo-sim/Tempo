@@ -553,6 +553,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=20.0, ClampMin=0.0))
 	float MediaTranslucencyExtinctionScale = 1.0f;
 
+	// Participating media: a factor on the albedo estimate of translucent primitives only (their
+	// color luminance, saturated at 1). A medium returns at most MediaBackscatter * albedo / 2 of a
+	// white wall's echo, so a sprite colored for the camera (dust ~0.2 luminance) stays below
+	// MinDetectableIntensity however thick it is; mineral dust is far brighter in the near infrared.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="TempoLidar", meta=(EditCondition="bSimulateParticipatingMedia", UIMin=0.0, UIMax=10.0, ClampMin=0.0))
+	float MediaTranslucencyAlbedoScale = 1.0f;
+
 	// Participating media (fog, dust, smoke): how much of what a white medium takes out of the beam
 	// comes back to the sensor, as a fraction of a perpendicular surface's return. Each medium's
 	// return is this times its albedo estimate: a sprite's base color luminance (its emissive for
