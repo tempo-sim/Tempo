@@ -647,6 +647,13 @@ void UTempoLidar::SyncTiles()
 bool UTempoLidar::HasPendingRequests() const
 {
 	FScopeLock RequestsLock(&RequestsMutex);
+	return bRequestedSinceCapture || !PendingRequests.IsEmpty();
+}
+
+bool UTempoLidar::HasPendingMeasurementRequests() const
+{
+	// Only a request still waiting can be answered: a read sent with none would be dropped.
+	FScopeLock RequestsLock(&RequestsMutex);
 	return !PendingRequests.IsEmpty();
 }
 
@@ -664,6 +671,7 @@ void UTempoLidar::RequestMeasurement(const TempoSensors::LidarScanRequest& Reque
 		}
 	}
 	PendingRequests.Add({ Request, ResponseContinuation});
+	bRequestedSinceCapture = true;
 }
 
 void SelectLidarReturns(ETempoLidarReturnMode Mode, const FTempoLidarEcho& Surface, const FTempoLidarEcho& Medium,
@@ -1443,6 +1451,12 @@ void UTempoLidar::RenderCapture()
 	if (!Scene)
 	{
 		return;
+	}
+
+	{
+		// A request still waiting counts toward the next capture too, even if a decode takes it first.
+		FScopeLock RequestsLock(&RequestsMutex);
+		bRequestedSinceCapture = !PendingRequests.IsEmpty();
 	}
 
 	// Like the camera, the lidar renders its tiles via RenderTiles' own FSceneRenderer and never

@@ -367,6 +367,7 @@ public:
 	// Begin ITempoSensorInterface
 	virtual TOptional<TFuture<void>> SendMeasurements() override;
 	virtual void WaitForDecodes() override;
+	virtual bool HasPendingMeasurementRequests() const override;
 	// End ITempoSensorInterface
 
 	void RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation);
@@ -608,6 +609,15 @@ protected:
 	// Guards PendingRequests and the state the readback watcher's launch shares with the game thread.
 	mutable FCriticalSection RequestsMutex;
 	TArray<FLidarScanRequest> PendingRequests;
+	// Whether a request has been waiting at some point since the last capture: set as one arrives, and
+	// by a capture that leaves one waiting. The capture timer captures on it, not on PendingRequests
+	// alone. The readback watcher launches an earlier capture's decode as soon as its read completes,
+	// and that can be during the game frame, after the server took the stream's request and before
+	// the capture timer. The decode takes the request, and the stream asks again only once the sweep
+	// is written, so with nothing waiting the capture would be skipped: the stream would get no sweep
+	// for that frame, and a client waiting for it before it steps on would wait forever. The read
+	// captured for it instead waits for the stream's next request.
+	bool bRequestedSinceCapture = false;
 	// Decodes of this lidar in flight, from either thread: a stream's segments stay in sweep order
 	// because a decode is launched only when this is zero.
 	TSharedRef<std::atomic<int32>> DecodesInFlight = MakeShared<std::atomic<int32>>(0);
