@@ -58,6 +58,11 @@ public:
 	// Whether ExecutePendingCapture will render this frame.
 	virtual bool HasPendingCapture() const { return false; }
 
+	// Whether this sensor's capture renders the scene's lighting. One that doesn't is short on the
+	// render thread and the GPU, and touches none of the lighting state the lit captures share, so
+	// the frame's captures record it first.
+	virtual bool RendersLighting() const { return true; }
+
 	// Execute any pending capture scheduled by MaybeMarkPendingCapture. Called from the subsystem
 	// after OnWorldTickEnd, when all actor transforms are final and SendAllEndOfFrameUpdates has run.
 	virtual void ExecutePendingCapture() {}

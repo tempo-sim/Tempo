@@ -374,11 +374,11 @@ public:
 	virtual TOptional<TFuture<void>> SendMeasurements() override;
 	virtual void WaitForDecodes() override;
 	virtual bool HasPendingMeasurementRequests() const override;
+	// Only with color: without it, a sweep is captured with the stripped-down render, unlit.
+	virtual bool RendersLighting() const override { return bColorEnabled; }
 	// End ITempoSensorInterface
 
 	void RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation);
-
-	bool IsColorEnabled() const { return bColorEnabled; }
 
 	// USceneCaptureComponent::AddReferencedObjects only walks the inherited ViewStates indirect
 	// array; our per-tile FSceneViewStateReference members aren't in that array, so the MIDPool
