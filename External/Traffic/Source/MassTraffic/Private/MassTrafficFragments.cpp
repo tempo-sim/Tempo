@@ -312,39 +312,53 @@ void FMassTrafficLightIntersectionFragment::UpdateTrafficLightsForCurrentPeriod(
 		// Get the traffic light state flags from this control. We may modify it below before giving it to the traffic light.
 		EMassTrafficLightStateFlags TrafficLightStateFlags = CurrentTrafficLightControl->TrafficLightStateFlags;
 
-		// Modify the traffic light state flags to show a yellow light instead of a green light, if -
-		//		(1) The current period is about to close.
-		//		(2) *All* open vehicle lanes in the current period will close in the next period.
+		// Modify the traffic light state flags to show yellow when the current period is about to close, but only for
+		// what actually stops at the end of it -
+		//		(1) *All* of this light's open vehicle lanes close in the next period - the whole light goes yellow.
+		//		(2) Otherwise, the protected left turn ends in the next period - only the left arrow goes yellow.
+		// A light that stays green into the next period must not show yellow, or it would go green-yellow-green, and
+		// vehicles on its lanes (which aren't about to close) would drive through the yellow.
 		if ((TrafficLightStateFlags & (EMassTrafficLightStateFlags::VehicleGo | EMassTrafficLightStateFlags::VehicleGoProtectedLeft)) != EMassTrafficLightStateFlags::None) // ..light wants to be green, but maybe it should be yellow
 		{
 			const bool bIsCurrentPeriodAboutToEnd =
-				(CurrentPeriod.Duration < 2.0f * MassTrafficSettings->StandardTrafficPrepareToStopSeconds ? 
+				(CurrentPeriod.Duration < 2.0f * MassTrafficSettings->StandardTrafficPrepareToStopSeconds ?
 					PeriodTimeRemaining < CurrentPeriod.Duration / 2.0f :
 					PeriodTimeRemaining < MassTrafficSettings->StandardTrafficPrepareToStopSeconds);
-			
+
 			if (bIsCurrentPeriodAboutToEnd)
 			{
-				TrafficLightStateFlags = PeriodTimeRemaining > 0.0f ? TrafficLightStateFlags | EMassTrafficLightStateFlags::VehiclePrepareToStop : TrafficLightStateFlags & ~EMassTrafficLightStateFlags::VehiclePrepareToStop;
+				const bool bWillAllVehicleLanesClose = CurrentTrafficLightControl->bWillAllVehicleLanesCloseInNextPeriodForThisTrafficLight;
 
-				if (PeriodTimeRemaining <= 0.0f)
+				// Does the protected left turn end with this period?
+				bool bWillProtectedLeftEnd = false;
+				if ((TrafficLightStateFlags & EMassTrafficLightStateFlags::VehicleGoProtectedLeft) != EMassTrafficLightStateFlags::None)
 				{
-					// If the current period has a protected left turn, ...
-					if ((TrafficLightStateFlags & EMassTrafficLightStateFlags::VehicleGoProtectedLeft) != EMassTrafficLightStateFlags::None)
+					const FMassTrafficLightControl* NextTrafficLightControl = GetNextPeriod().GetTrafficLightControl(I);
+					bWillProtectedLeftEnd = NextTrafficLightControl == nullptr ||
+						(NextTrafficLightControl->TrafficLightStateFlags & EMassTrafficLightStateFlags::VehicleGoProtectedLeft) == EMassTrafficLightStateFlags::None;
+				}
+
+				// Lights with Epic's materials (CitySample's) have no left arrow, so their protected left shows as the
+				// green light, which stays green when only the left turn ends. A yellow arrow would show as a yellow light.
+				const bool bShowsYellowArrow = bWillProtectedLeftEnd && !TrafficLights[I].bUsesEpicLightStateLayout;
+
+				if (PeriodTimeRemaining > 0.0f)
+				{
+					if (bWillAllVehicleLanesClose || bShowsYellowArrow)
 					{
-						FMassTrafficPeriod& NextPeriod = GetNextPeriod();
-						const FMassTrafficLightControl* NextTrafficLightControl = NextPeriod.GetTrafficLightControl(I);
+						TrafficLightStateFlags |= EMassTrafficLightStateFlags::VehiclePrepareToStop;
+					}
+				}
+				else
+				{
+					TrafficLightStateFlags &= ~EMassTrafficLightStateFlags::VehiclePrepareToStop;
 
-						EMassTrafficLightStateFlags NextTrafficLightStateFlags = NextTrafficLightControl->TrafficLightStateFlags;
-
-						// And, the next period does *not* have a protected left turn, ...
-						if ((NextTrafficLightStateFlags & EMassTrafficLightStateFlags::VehicleGoProtectedLeft) == EMassTrafficLightStateFlags::None)
-						{
-							// Then, remove protected left turn flag.
-							TrafficLightStateFlags &= ~EMassTrafficLightStateFlags::VehicleGoProtectedLeft;
-						}
+					if (bWillProtectedLeftEnd)
+					{
+						TrafficLightStateFlags &= ~EMassTrafficLightStateFlags::VehicleGoProtectedLeft;
 					}
 
-					if (CurrentTrafficLightControl->bWillAllVehicleLanesCloseInNextPeriodForThisTrafficLight)
+					if (bWillAllVehicleLanesClose)
 					{
 						TrafficLightStateFlags &= ~EMassTrafficLightStateFlags::VehicleGo;
 					}
