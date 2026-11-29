@@ -651,9 +651,28 @@ bool UTempoLidar::HasPendingRequests() const
 
 bool UTempoLidar::HasPendingMeasurementRequests() const
 {
-	// Only a request still waiting can be answered: a read sent with none would be dropped.
+	// Only a request still waiting can be answered: a read sent with none would be dropped. And wait
+	// for every stream the last read answered, while a write is still in flight that could be the
+	// missing stream's: once none is, every stream still open has asked again, and one still missing
+	// has closed.
 	FScopeLock RequestsLock(&RequestsMutex);
-	return !PendingRequests.IsEmpty();
+	if (PendingRequests.IsEmpty())
+	{
+		return false;
+	}
+	return HaveLastAnsweredStreamsAsked_Locked() || !FTempoServer::Get().HasUnflushedWork();
+}
+
+bool UTempoLidar::HaveLastAnsweredStreamsAsked_Locked() const
+{
+	for (const FDelegateHandle& Stream : LastAnsweredStreams)
+	{
+		if (!PendingRequests.ContainsByPredicate([&Stream](const FLidarScanRequest& Pending) { return Pending.ResponseContinuation.GetHandle() == Stream; }))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void UTempoLidar::RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation)
@@ -1173,6 +1192,17 @@ bool TTextureRead<FLidarPixelWithColor>::Decode(float TransmissionTime, TempoSen
 
 TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime)
 {
+	// A decode that answers nobody leaves the last answered streams standing: they may still be
+	// writing, and the next read waits for them as before.
+	if (!Requests.IsEmpty())
+	{
+		LastAnsweredStreams.Reset();
+		for (const FLidarScanRequest& Request : Requests)
+		{
+			LastAnsweredStreams.Add(Request.ResponseContinuation.GetHandle());
+		}
+	}
+
 	DecodesInFlight->fetch_add(1);
 	TFuture<void> Future = Async(EAsyncExecution::TaskGraph, [
 		Read = MoveTemp(Read),
@@ -1239,6 +1269,14 @@ void UTempoLidar::LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& 
 	// thread's next send, exactly as before.
 	FScopeLock RequestsLock(&RequestsMutex);
 	if (DecodesInFlight->load() != 0 || PendingRequests.IsEmpty())
+	{
+		return;
+	}
+	// Nor while a stream the last decode answered hasn't asked again: its last response may still be
+	// being written, and this read would be lost to it (see HasPendingMeasurementRequests). Whether
+	// that stream has closed instead is the server's to say, on the game thread, whose send then takes
+	// the read.
+	if (!HaveLastAnsweredStreamsAsked_Locked())
 	{
 		return;
 	}

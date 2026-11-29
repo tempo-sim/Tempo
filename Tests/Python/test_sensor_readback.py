@@ -1131,6 +1131,36 @@ def test_a_lidar_stream_read_while_stepping_delivers_whole_sweeps(lidar_rig, fix
 
 
 @pytest.mark.parametrize("steps_per_game_frame", [1, 4])
+def test_two_streams_of_one_lidar_each_receive_every_sweep(lidar_rig, fixed_step, pipelining, steps_per_game_frame):
+    """Two streams of one lidar, read while the client steps, must each receive every sweep.
+
+    One sweep answers both streams, and each asks for the next only once its last response is
+    written. A decode launched as soon as a sweep is read back, while one stream has asked again and
+    the other's last response is still being written, answers the first alone, and the second never
+    gets that sweep."""
+    owner, sensor = lidar_rig
+    tc.set_steps_per_game_frame(steps_per_game_frame=steps_per_game_frame)
+
+    async def run():
+        return await _headers_while_stepping(
+            {
+                "first lidar stream": ts.stream_lidar_scans(owner=owner, sensor=sensor).__aiter__(),
+                "second lidar stream": ts.stream_lidar_scans(owner=owner, sensor=sensor).__aiter__(),
+            },
+            20 * steps_per_game_frame)
+
+    try:
+        with _Rates([lidar_rig], fixed_step / steps_per_game_frame):
+            received = asyncio.run(run())
+    finally:
+        tc.set_steps_per_game_frame(steps_per_game_frame=1)
+
+    for name, segments in received.items():
+        _assert_sweeps_whole(name, segments)
+        _assert_transmitted_after_capture(name, [segment["header"] for segment in segments])
+
+
+@pytest.mark.parametrize("steps_per_game_frame", [1, 4])
 def test_every_stream_read_at_once_while_stepping_drops_no_capture(lidar_rig, fixed_step, steps_per_game_frame):
     """Every camera's color and depth and every lidar, streamed at once over many steps, must each
     receive every capture, in order, with nothing transmitted before it was captured.

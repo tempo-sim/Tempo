@@ -397,7 +397,8 @@ protected:
 	virtual void InitRenderTarget() override;
 	virtual void RenderCapture() override;
 
-	// Splits Read into its slices, decodes them and responds to Requests, on a task. Under RequestsMutex.
+	// Splits Read into its slices, decodes them and responds to Requests, on a task, and records the
+	// streams it answers. Under RequestsMutex.
 	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
 
 	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch
@@ -622,6 +623,14 @@ protected:
 	// for that frame, and a client waiting for it before it steps on would wait forever. The read
 	// captured for it instead waits for the stream's next request.
 	bool bRequestedSinceCapture = false;
+	// The streams the last decode launched answered, by their response delegate's handle. One read
+	// answers every stream of this lidar, and each asks for its next sweep only once its last response
+	// is written, so a read can complete with one stream back and another still being written to.
+	// Decoded then, it would answer the first alone and be lost to the second. See
+	// HasPendingMeasurementRequests.
+	TArray<FDelegateHandle> LastAnsweredStreams;
+	// Whether each stream the last decode answered has a request waiting.
+	bool HaveLastAnsweredStreamsAsked_Locked() const;
 	// Decodes of this lidar in flight, from either thread: a stream's segments stay in sweep order
 	// because a decode is launched only when this is zero.
 	TSharedRef<std::atomic<int32>> DecodesInFlight = MakeShared<std::atomic<int32>>(0);
