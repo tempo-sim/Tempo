@@ -769,7 +769,6 @@ void TTextureRead<FCameraPixelWithDepth>::RespondToRequests(const TArray<FColorI
 
 UTempoCamera::UTempoCamera()
 {
-	LaunchHandle->Camera = this;
 	PrimaryComponentTick.bCanEverTick = true;
 	MeasurementTypes = { EMeasurementType::COLOR_IMAGE, EMeasurementType::LABEL_IMAGE, EMeasurementType::DEPTH_IMAGE, EMeasurementType::BOUNDING_BOXES, EMeasurementType::VIDEO };
 	bAutoActivate = true;
@@ -1387,13 +1386,27 @@ void UTempoCamera::WaitForDecodes()
 	}
 }
 
-void UTempoCamera::BeginDestroy()
+void UTempoCamera::BeginPlay()
 {
+	Super::BeginPlay();
+
+	FScopeLock Lock(&LaunchHandle->Lock);
+	LaunchHandle->Camera = this;
+}
+
+void UTempoCamera::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// The sensor service waits for a sensor's decodes only while the sensor is active in its world,
+	// and a level change cleans the world up after its actors' EndPlay. A decode the watcher launched
+	// after that wait would answer the streams of a world being torn down, during its garbage
+	// collection. So no launch starts after this one, and the ones already launched finish here.
 	{
 		FScopeLock Lock(&LaunchHandle->Lock);
 		LaunchHandle->Camera = nullptr;
 	}
-	Super::BeginDestroy();
+	WaitForDecodes();
+
+	Super::EndPlay(EndPlayReason);
 }
 
 // ------------------------------------------------------------------------------------

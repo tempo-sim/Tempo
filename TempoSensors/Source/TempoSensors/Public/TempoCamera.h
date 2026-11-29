@@ -384,6 +384,12 @@ public:
 	// Releases the motion vector rewarp extension once Super has deactivated the tiles.
 	virtual void OnUnregister() override;
 
+	virtual void BeginPlay() override;
+
+	// Stops the readback watcher's launches and waits for the decodes launched off the game thread,
+	// before the world that owns this camera is cleaned up.
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	// USceneCaptureComponent::AddReferencedObjects only walks the inherited ViewStates indirect
 	// array; our per-tile FSceneViewStateReference members aren't in that array, so the MIDPool
 	// each view state holds (UMaterialInstanceDynamic instances created on demand by
@@ -409,8 +415,6 @@ protected:
 	// the game thread's next poll (which is the next step's end while a client steps).
 	void LaunchDecodeForCompletedRead_RenderThread();
 	virtual void WaitForDecodes() override;
-
-	virtual void BeginDestroy() override;
 
 	// Begin UTempoTiledSceneCaptureComponent tile interface
 	virtual void SyncTiles() override;
@@ -605,8 +609,8 @@ protected:
 	// the frame's send.
 	TArray<TFuture<void>> RenderThreadDecodes;
 	// The camera's liveness for the readback watcher: each read holds it weakly and the watcher launches
-	// the decode through it; BeginDestroy clears Camera under the lock, so a launch in progress finishes
-	// before the camera goes.
+	// the decode through it. BeginPlay sets Camera and EndPlay clears it under the lock, so a launch in
+	// progress finishes before EndPlay waits for the decodes, and none starts after it.
 	struct FLaunchHandle
 	{
 		FCriticalSection Lock;
