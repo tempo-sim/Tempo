@@ -718,9 +718,10 @@ void ATempoWorldSettings::RunStepsBetweenFrames()
 			// Between a client's steps, serve its RPCs until it asks for the next one, which then runs in
 			// this frame rather than landing in its RPC pump and running in the next. If the next Step
 			// doesn't come within the wait timeout, stop waiting (other RPCs don't extend it), and let
-			// paused frames run until the client steps again. A request held for the game frame doesn't end
-			// the wait: it may come from another client, and the client stepping still means to send the
-			// Steps that finish this game frame.
+			// paused frames run until the client steps again. A request held part-way through a game frame
+			// doesn't end the wait: it may come from another client, and the client stepping still means
+			// to send the Steps that finish this game frame. At a game frame boundary there are no Steps to
+			// protect, so a held request ends the wait and the paused frame handles it at once.
 			//
 			// A queued step doesn't wait for writes in flight. A stream asks for its next measurement only
 			// once its last response is written, and a readback that completes before then is kept for that
@@ -734,7 +735,7 @@ void ATempoWorldSettings::RunStepsBetweenFrames()
 					break;
 				}
 				if (!Server.PumpEvents(
-					[this, World]() { return HasStepsToRun() || !World->IsPaused(); },
+					[this, &Server, World]() { return HasStepsToRun() || (StepsIntoGameFrame == 0 && Server.HasHeldRequests()) || !World->IsPaused(); },
 					WaitTimeoutSeconds, PollIntervalSeconds,
 					[World]() { OnBetweenFramesPoll.Broadcast(World); })
 					&& !HasStepsToRun())
@@ -745,7 +746,7 @@ void ATempoWorldSettings::RunStepsBetweenFrames()
 			}
 
 			// A Play has taken the world over, and its frames run the rest of the game frame's steps. Or
-			// the client went quiet.
+			// the client went quiet, or a request that needs a game frame arrived at a game frame boundary.
 			if (!World->IsPaused() || !HasStepsToRun())
 			{
 				break;

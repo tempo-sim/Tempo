@@ -88,7 +88,8 @@ the latest step's, so a handler reads the right time with plain `GetWorld()->Get
 Nothing else moves: actors don't tick, timers don't fire, Chaos doesn't step and `GFrameCounter`
 stays put, until the game frame ticks over all of its steps. An RPC that changes the step grid,
 loads a level or changes engine state declares `.GameFrameOnly()` at registration; while a game
-frame is part-way through, its requests are held, the game frame runs the rest of its steps, and
+frame is part-way through, its requests are held until the stepping client's Steps finish it (or,
+if none comes within `Tempo.StepWaitTimeoutMs`, the game frame runs the rest of its steps), and
 they're handled in its frame. Per-step work belongs on `ATempoWorldSettings::OnStep`.
 
 ---
