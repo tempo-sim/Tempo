@@ -248,6 +248,14 @@ namespace
 		{
 			SendMeasurementsTask.Wait();
 		}
+		// A sensor whose own decode (launched by the readback watcher or the render thread) was still in
+		// flight launched nothing above and returned no future, so wait for that decode too. It is
+		// counted in flight in the same critical section that records it for WaitForDecodes, so any
+		// decode that held a send back is waited for here.
+		for (ITempoSensorInterface* Sensor : Sensors)
+		{
+			Sensor->WaitForDecodes();
+		}
 	}
 }
 

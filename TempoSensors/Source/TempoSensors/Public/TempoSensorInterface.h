@@ -44,8 +44,8 @@ public:
 	// Respond to pending measurement requests. Returns a future, so these can be parallelized.
 	virtual TOptional<TFuture<void>> SendMeasurements() = 0;
 
-	// Game thread. Wait for the decodes this sensor launched itself (from the render thread, as a read
-	// completed) to have responded.
+	// Game thread. Wait for the decodes this sensor launched itself (from the render thread or the
+	// readback watcher, as a read completed) to have responded. The frame's send waits for them too.
 	virtual void WaitForDecodes() {}
 
 	// Whether any request is waiting for a measurement. Between frames, a sensor with none isn't sent:
