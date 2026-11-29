@@ -39,7 +39,6 @@ namespace
 
 UTempoLidar::UTempoLidar()
 {
-	LaunchHandle->Lidar = this;
 	PrimaryComponentTick.bCanEverTick = true;
 	MeasurementTypes = { EMeasurementType::LIDAR_SCAN };
 	bAutoActivate = true;
@@ -1265,13 +1264,27 @@ void UTempoLidar::WaitForDecodes()
 	}
 }
 
-void UTempoLidar::BeginDestroy()
+void UTempoLidar::BeginPlay()
 {
+	Super::BeginPlay();
+
+	FScopeLock Lock(&LaunchHandle->Lock);
+	LaunchHandle->Lidar = this;
+}
+
+void UTempoLidar::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// The sensor service waits for a sensor's decodes only while the sensor is active in its world,
+	// and a level change cleans the world up after its actors' EndPlay. A decode the watcher launched
+	// after that wait would answer the streams of a world being torn down, during its garbage
+	// collection. So no launch starts after this one, and the ones already launched finish here.
 	{
 		FScopeLock Lock(&LaunchHandle->Lock);
 		LaunchHandle->Lidar = nullptr;
 	}
-	Super::BeginDestroy();
+	WaitForDecodes();
+
+	Super::EndPlay(EndPlayReason);
 }
 
 void UTempoLidar::SetColorEnabled(bool bColorEnabledIn)

@@ -364,6 +364,12 @@ public:
 
 	virtual void OnUnregister() override;
 
+	virtual void BeginPlay() override;
+
+	// Stops the readback watcher's launches and waits for the decodes it launched, before the world
+	// that owns this lidar is cleaned up.
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	// Begin ITempoSensorInterface
 	virtual TOptional<TFuture<void>> SendMeasurements() override;
 	virtual void WaitForDecodes() override;
@@ -398,8 +404,6 @@ protected:
 	// its decode now, with the requests waiting for it, instead of at the game thread's next poll, which
 	// is the end of the step the client is running.
 	void LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& Read);
-
-	virtual void BeginDestroy() override;
 
 	// Initialize the shared packed render target and ring of staging textures. Also assigns each
 	// active tile its SliceDestOffsetX and the packed dimensions. Format depends on bColorEnabled.
@@ -628,8 +632,8 @@ protected:
 	// Whether a decode the watcher launched answered a color request since the game thread's last send.
 	bool bColorRequestedSinceSend = false;
 	// The lidar's liveness for the readback watcher: each read holds it weakly and the watcher launches
-	// the decode through it; BeginDestroy clears Lidar under the lock, so a launch in progress finishes
-	// before the lidar goes.
+	// the decode through it. BeginPlay sets Lidar and EndPlay clears it under the lock, so a launch in
+	// progress finishes before EndPlay waits for the decodes, and none starts after it.
 	struct FLaunchHandle
 	{
 		FCriticalSection Lock;
