@@ -1365,8 +1365,11 @@ void UTempoCamera::LaunchDecodeForCompletedRead_RenderThread()
 		{
 			LastAnsweredRequestKinds = AnsweredKinds;
 		}
+		// What the game thread's next send would stamp: the read was captured at the end of a tick, after
+		// the last send, and the world's clock reads its capture time until the next tick.
+		const double TransmissionTime = FMath::Max(LastSendTimeSeconds, TextureRead->CaptureTime);
 		RenderThreadDecodes.Add(DecodeAndRespond(MoveTemp(TextureRead), MoveTemp(ColorRequests), MoveTemp(LabelRequests),
-			MoveTemp(DepthRequests), MoveTemp(BoundingBoxRequests), LastSendTimeSeconds));
+			MoveTemp(DepthRequests), MoveTemp(BoundingBoxRequests), TransmissionTime));
 	}
 }
 

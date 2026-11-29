@@ -627,7 +627,8 @@ protected:
 	TSharedRef<std::atomic<int32>> DecodesInFlight = MakeShared<std::atomic<int32>>(0);
 	// The decodes the readback watcher launched, waited for by WaitForDecodes.
 	TArray<TFuture<void>> WatcherDecodes;
-	// World time at the game thread's last send, the transmission time of a decode the watcher launches.
+	// World time at the game thread's last send. A decode the watcher launches is stamped with it, or
+	// with its read's capture time if that is later.
 	double LastSendTimeSeconds = 0.0;
 	// Whether a decode the watcher launched answered a color request since the game thread's last send.
 	bool bColorRequestedSinceSend = false;

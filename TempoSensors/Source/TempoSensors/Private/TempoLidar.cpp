@@ -1248,7 +1248,10 @@ void UTempoLidar::LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& 
 		return;
 	}
 	bColorRequestedSinceSend |= AnyRequestsColor(PendingRequests);
-	WatcherDecodes.Add(DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(PendingRequests), LastSendTimeSeconds));
+	// What the game thread's next send would stamp: the read was captured at the end of a tick, after
+	// the last send, and the world's clock reads its capture time until the next tick.
+	const double TransmissionTime = FMath::Max(LastSendTimeSeconds, TextureRead->CaptureTime);
+	WatcherDecodes.Add(DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(PendingRequests), TransmissionTime));
 }
 
 void UTempoLidar::WaitForDecodes()

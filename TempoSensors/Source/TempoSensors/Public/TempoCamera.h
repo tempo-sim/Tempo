@@ -595,8 +595,8 @@ protected:
 	// first one. Closed streams leave entries behind; this is what clears them.
 	static constexpr int32 StreamForgetCaptures = 100;
 	int32 GetMinSequenceId_Locked(const FDelegateHandle& Stream) const;
-	// The world time at the game thread's latest send: the transmission time of a decode the render
-	// thread launches before the next one.
+	// The world time at the game thread's latest send. A decode the render thread launches before the
+	// next one is stamped with it, or with its read's capture time if that is later.
 	double LastSendTimeSeconds = 0.0;
 	// Decodes launched from the render thread, waited on by the game thread at the frame's send.
 	TArray<TFuture<void>> RenderThreadDecodes;
