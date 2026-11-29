@@ -19,6 +19,8 @@
 #include "RenderingThread.h"
 #include "TextureResource.h"
 
+#include <atomic>
+
 namespace
 {
 	EH264Profile ToAVH264Profile(TempoSensors::H264Profile Profile)
@@ -86,6 +88,24 @@ struct FTempoCameraVideoEncoder::FImpl
 
 	// MPSC packet queue: producer is the render thread, consumer is the game thread (SendMeasurements).
 	TQueue<FTempoEncodedVideoPacket, EQueueMode::Mpsc> PacketQueue;
+
+	// Why the encoder could not open, latched on the render thread and taken on the game thread
+	// (TakeError), which fails the pending video requests with it.
+	FCriticalSection ErrorMutex;
+	FString Error;
+
+	// Set with Error, under ErrorMutex, and left set until Retry() (a new video request) clears both.
+	// While set, Configure does not reopen the encoder, so a failure is tried and logged once per
+	// request, not every render frame until the game thread has failed the pending requests.
+	std::atomic<bool> bFailed{false};
+
+	void Fail(const FString& Message)
+	{
+		UE_LOG(LogTempoSensors, Error, TEXT("FTempoCameraVideoEncoder: %s"), *Message);
+		FScopeLock Lock(&ErrorMutex);
+		Error = Message;
+		bFailed = true;
+	}
 
 	// Last source pixel format we logged an "unsupported format" warning for. Lets us emit one
 	// warning per format change (e.g. when a depth subscriber arrives and flips the camera RT to
@@ -210,7 +230,7 @@ void FTempoCameraVideoEncoder::Close()
 
 bool FTempoCameraVideoEncoder::Configure(const FConfig& NewConfig)
 {
-	if (!Impl.IsValid())
+	if (!Impl.IsValid() || Impl->bFailed)
 	{
 		return false;
 	}
@@ -234,7 +254,39 @@ bool FTempoCameraVideoEncoder::Configure(const FConfig& NewConfig)
 
 	Impl->AppliedConfig = NewConfig;
 	Impl->bConfigured = true;
-	return Impl->ReopenEncoder();
+	if (!Impl->ReopenEncoder())
+	{
+		Impl->Fail(TEXT("could not open the H.264 encoder (see the log above)."));
+		return false;
+	}
+	return true;
+}
+
+void FTempoCameraVideoEncoder::Retry()
+{
+	if (Impl.IsValid())
+	{
+		// Clear the reason with the latch, so a failure taken before this request cannot fail it.
+		FScopeLock Lock(&Impl->ErrorMutex);
+		Impl->Error.Reset();
+		Impl->bFailed = false;
+	}
+}
+
+bool FTempoCameraVideoEncoder::TakeError(FString& OutError)
+{
+	if (!Impl.IsValid())
+	{
+		return false;
+	}
+	FScopeLock Lock(&Impl->ErrorMutex);
+	if (Impl->Error.IsEmpty())
+	{
+		return false;
+	}
+	OutError = MoveTemp(Impl->Error);
+	Impl->Error.Reset();
+	return true;
 }
 
 void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTarget2D* RenderTarget, double CaptureTime, int32 SequenceId)
@@ -424,6 +476,16 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	const FAVResult SendResult = Impl->Encoder->SendFrame(InputResource, Timestamp, bForceKeyframe);
 	if (SendResult.IsNotSuccess())
 	{
+		if (Impl->FrameCount == 0)
+		{
+			// The backend initialises on its first frame (NVENC's nvEncInitializeEncoder runs inside
+			// SendFrame), so a first frame that fails means the encoder never opened. Close it and
+			// report it rather than retrying the same initialisation every frame.
+			Impl->Fail(FString::Printf(TEXT("the H.264 encoder did not initialise (%u kbps, %ux%u): %s"),
+				Impl->AppliedConfig.BitrateKbps, Impl->AppliedConfig.Width, Impl->AppliedConfig.Height, *SendResult.Message));
+			Impl->CloseEncoder();
+			return;
+		}
 		UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder::SendFrame failed: %s"), *SendResult.Message);
 		return;
 	}

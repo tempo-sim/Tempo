@@ -1020,6 +1020,24 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 	// Runs on the game thread, as does RequestMeasurement (the only writer of these), so the reads
 	// of VideoEncoder and PendingVideoRequests here need no lock — only the render thread's
 	// OnRenderCompleted does (it takes VideoStateMutex to snapshot them).
+	// An encoder that could not open ends every pending stream with the reason, so a client sees an
+	// error instead of a stream that never yields a frame. A new request tries to open it again.
+	FString VideoError;
+	if (VideoEncoder.IsValid() && VideoEncoder->TakeError(VideoError) && !PendingVideoRequests.IsEmpty())
+	{
+		const grpc::Status Status(grpc::StatusCode::UNAVAILABLE, TCHAR_TO_UTF8(*VideoError));
+		TArray<FVideoRequest> Failed;
+		{
+			FScopeLock VideoStateLock(&VideoStateMutex);
+			Failed = MoveTemp(PendingVideoRequests);
+			PendingVideoRequests.Reset();
+		}
+		for (const FVideoRequest& Req : Failed)
+		{
+			Req.ResponseContinuation.ExecuteIfBound(TempoSensors::VideoFrame(), Status);
+		}
+	}
+
 	if (VideoEncoder.IsValid() && !PendingVideoRequests.IsEmpty())
 	{
 		TArray<FTempoEncodedVideoPacket> Packets;
@@ -1157,6 +1175,8 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request,
 		{
 			VideoEncoder = MakePimpl<FTempoCameraVideoEncoder>();
 		}
+		// A new request may try an encoder that failed to open again (once, not every frame).
+		VideoEncoder->Retry();
 	}
 	bVideoEncoderConfigured = false;
 }

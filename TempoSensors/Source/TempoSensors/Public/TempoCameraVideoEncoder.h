@@ -64,6 +64,14 @@ public:
 	// Game-thread drain. Moves all completed packets out of the internal queue.
 	void DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets);
 
+	// Game thread. True, with the reason, once if the encoder failed to open or initialise since the
+	// last call; the caller then fails its pending requests instead of leaving them waiting.
+	bool TakeError(FString& OutError);
+
+	// Game thread, on each new video request. After a failure Configure refuses to reopen the encoder
+	// until this is called, so a failing open is tried once per request rather than every frame.
+	void Retry();
+
 private:
 	// pImpl. Keeps AVCodecs types (FVideoEncoder, FVideoResourceRHI, FAVDevice, packet queue,
 	// applied config) out of the public header so consumers don't need AVCodecs on their include
