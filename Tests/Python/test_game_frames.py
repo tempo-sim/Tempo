@@ -2,6 +2,7 @@
 
 """Integration tests for FixedStep game frames (StepsPerGameFrame) against a packaged sim."""
 
+import threading
 import time
 
 import pytest
@@ -129,6 +130,34 @@ def test_console_command_waits_for_a_game_frame_but_engine_info_does_not(game_fr
     # A console variable typed as a command is the one command every build handles the same way.
     tc.exec_console_command(command=f"t.MaxFPS {max_fps}")
     assert sim_time() == pytest.approx(t0 + STEPS_PER_GAME_FRAME * step_seconds, abs=1e-9)
+
+
+def test_game_frame_only_rpc_from_another_client_waits_for_the_stepping_clients_steps(game_frames):
+    step_seconds = game_frames
+    max_fps = tc.get_console_variable(name="t.MaxFPS").value
+    # A step wait long enough that nothing here races it. The world reads it when it starts waiting,
+    # so let a wait already in progress (50 ms) lapse first.
+    original_timeout = tc.get_console_variable(name="Tempo.StepWaitTimeoutMs").value
+    tc.set_console_variable(name="Tempo.StepWaitTimeoutMs", value="5000")
+    time.sleep(0.2)
+    try:
+        t0 = sim_time()
+        tc.step()
+        # Another client asks for a console command part-way through the game frame. It must not run
+        # the game frame's steps itself: the stepping client still sends them.
+        other_client = threading.Thread(target=tc.exec_console_command,
+                                        kwargs={"command": f"t.MaxFPS {max_fps}"})
+        other_client.start()
+        # Long enough for the request to arrive and be held.
+        time.sleep(0.5)
+        assert other_client.is_alive(), "the console command didn't wait for the game frame"
+        assert sim_time() == pytest.approx(t0 + step_seconds, abs=1e-9)
+        for _ in range(STEPS_PER_GAME_FRAME - 1):
+            tc.step()
+        other_client.join()
+        assert sim_time() == pytest.approx(t0 + STEPS_PER_GAME_FRAME * step_seconds, abs=1e-9)
+    finally:
+        tc.set_console_variable(name="Tempo.StepWaitTimeoutMs", value=original_timeout)
 
 
 def test_changing_steps_per_game_frame_counts_from_the_change(game_frames):

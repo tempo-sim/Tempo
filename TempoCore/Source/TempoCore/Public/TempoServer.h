@@ -62,8 +62,9 @@ struct TRequestHandler
 
 	// Marks an RPC that may only run in a game frame, inside a world tick: one that changes the step
 	// grid, loads or leaves a level, or changes engine state. While a game frame is part-way through
-	// its steps, its requests are held; the game frame then runs the rest of its steps, and they are
-	// handled in its frame.
+	// its steps, its requests are held until the stepping client's Steps finish it, or, if no Step
+	// comes within Tempo.StepWaitTimeoutMs, until the game frame has run the rest of its steps on its
+	// own. They are handled in its frame.
 	TRequestHandler GameFrameOnly() const
 	{
 		TRequestHandler Handler(*this);
