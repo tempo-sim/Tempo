@@ -1,12 +1,15 @@
+[![Documentation](https://img.shields.io/badge/Documentation-blue.svg)](https://tempo-sim.readthedocs.io/)
+[![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/bKa2hnGYnw)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Unreal Engine](https://img.shields.io/badge/Unreal_Engine-5.7%2B-black.svg)](https://www.unrealengine.com)
+
 # Tempo
 
 <img width="5116" height="1978" alt="Screenshot 2026-11-23 at 8 43 16 AM" src="https://github.com/user-attachments/assets/66bb2061-aec2-4452-9b78-3e8d9a14f66e" />
 
-Tempo is a collection of simulation-focused plugins for Unreal Engine. Tempo makes the power of Unreal accessible to simulation and robotics developers, including plugins for client APIs, sensor simulation, agent behaviors, and more. Tempo is the foundation on which you can build a simulator for your unique application - a foundation of composable plugins, not a self-contained simulator.
+[CitySample Quick Start Guide](https://tempo-sim.readthedocs.io/en/latest/guides/citysample/)
 
-**Full documentation lives at [tempo-sim.readthedocs.io](https://tempo-sim.readthedocs.io/).**
-
-Not sure where to start? Want some guidance from the authors? Find us on [![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/bKa2hnGYnw)
+Tempo is a collection of simulation plugins for Unreal Engine. Tempo makes the power of Unreal accessible to robotics developers, including plugins for client APIs, sensor simulation, agent behaviors, and more. Tempo is not a self-contained simulator, it is the foundation on which you can build a simulator for your unique application.
 
 ### Why Tempo
 
