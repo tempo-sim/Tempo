@@ -44,7 +44,7 @@ Packaging will take a few hours. Be patient, good things come to those who wait.
 
 ```bash
 source ./TempoEnv/bin/activate # TempoEnv/Scripts/activate on Windows
-python Plugins/Tempo/ExampleClients/Python/CitySampleAV.py --launch # remove --launch if running it yourself
+python Plugins/Tempo/ExampleClients/Python/CitySampleAV.py --launch # remove --launch if running the packaged binary yourself
 ```
 
 ## 6. Explore
@@ -77,6 +77,16 @@ Getting the road markings to show up as a different semantic label than the road
 <img width="520" height="248" alt="MI_FreewayAsphalt_RoadDark_after" src="https://github.com/user-attachments/assets/4c7e6531-be79-4b50-919f-2a733ac7528a" />
 
 TempoCamera will replace the Road label with RoadMarking anywhere it picks up this subtle change in subsurface color (this is already configured in `CitySampleAV.py`)
+
+## 8. Bonus 2: Camdar
+
+Run with `--rig camdar` to simulate an rgb lidar.
+
+<img width="1917" height="1055" alt="Screenshot 2026-11-30 at 6 55 51 AM" src="https://github.com/user-attachments/assets/57fbad83-1670-47a0-95c4-15e7ce728643" />
+
+This demo uses a max range of 5000m, for effect, rather than the 200m in lidar_128ch.json.
+
+You may also want to add `--view-from-lidar --no-3d-boxes --lidar-point-size 8 --lidar-point-shading flat` and maybe `--lidar-persist-s 0.5` (persist lidar points, at a significant viewer cost)
 
 ## What changed in your project
 
