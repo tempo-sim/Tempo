@@ -364,8 +364,18 @@ public:
 
 	virtual void OnUnregister() override;
 
+	virtual void BeginPlay() override;
+
+	// Stops the readback watcher's launches and waits for the decodes it launched, before the world
+	// that owns this lidar is cleaned up.
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	// Begin ITempoSensorInterface
 	virtual TOptional<TFuture<void>> SendMeasurements() override;
+	virtual void WaitForDecodes() override;
+	virtual bool HasPendingMeasurementRequests() const override;
+	// Only with color: without it, a sweep is captured with the stripped-down render, unlit.
+	virtual bool RendersLighting() const override { return bColorEnabled; }
 	// End ITempoSensorInterface
 
 	void RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation);
@@ -382,12 +392,19 @@ public:
 protected:
 	// UTempoSceneCaptureComponent2D hooks: the lidar manages its own single readback from the packed
 	// SharedTextureTarget and drives its own timer; it never calls CaptureScene() on itself.
-	virtual bool HasPendingRequests() const override { return !PendingRequests.IsEmpty(); }
+	virtual bool HasPendingRequests() const override;
 	virtual int32 GetNumActiveTiles() const override;
 	virtual void InitRenderTarget() override;
 	virtual void RenderCapture() override;
 
-	TFuture<void> DecodeAndRespond(TArray<TUniquePtr<FTextureRead>> TextureReads, bool bWithColor);
+	// Splits Read into its slices, decodes them and responds to Requests, on a task, and records the
+	// streams it answers. Under RequestsMutex.
+	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
+
+	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch
+	// its decode now, with the requests waiting for it, instead of at the game thread's next poll, which
+	// is the end of the step the client is running.
+	void LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& Read);
 
 	// Initialize the shared packed render target and ring of staging textures. Also assigns each
 	// active tile its SliceDestOffsetX and the packed dimensions. Format depends on bColorEnabled.
@@ -594,7 +611,45 @@ protected:
 	uint64 LastFrameWithoutColor = MAX_uint64;
 	static constexpr int32 ColorOffDebounceFrames = 30;
 
+	// Guards PendingRequests and the state the readback watcher's launch shares with the game thread.
+	mutable FCriticalSection RequestsMutex;
 	TArray<FLidarScanRequest> PendingRequests;
+	// Whether a request has been waiting at some point since the last capture: set as one arrives, and
+	// by a capture that leaves one waiting. The capture timer captures on it, not on PendingRequests
+	// alone. The readback watcher launches an earlier capture's decode as soon as its read completes,
+	// and that can be during the game frame, after the server took the stream's request and before
+	// the capture timer. The decode takes the request, and the stream asks again only once the sweep
+	// is written, so with nothing waiting the capture would be skipped: the stream would get no sweep
+	// for that frame, and a client waiting for it before it steps on would wait forever. The read
+	// captured for it instead waits for the stream's next request.
+	bool bRequestedSinceCapture = false;
+	// The streams the last decode launched answered, by their response delegate's handle. One read
+	// answers every stream of this lidar, and each asks for its next sweep only once its last response
+	// is written, so a read can complete with one stream back and another still being written to.
+	// Decoded then, it would answer the first alone and be lost to the second. See
+	// HasPendingMeasurementRequests.
+	TArray<FDelegateHandle> LastAnsweredStreams;
+	// Whether each stream the last decode answered has a request waiting.
+	bool HaveLastAnsweredStreamsAsked_Locked() const;
+	// Decodes of this lidar in flight, from either thread: a stream's segments stay in sweep order
+	// because a decode is launched only when this is zero.
+	TSharedRef<std::atomic<int32>> DecodesInFlight = MakeShared<std::atomic<int32>>(0);
+	// The decodes the readback watcher launched, waited for by WaitForDecodes.
+	TArray<TFuture<void>> WatcherDecodes;
+	// World time at the game thread's last send. A decode the watcher launches is stamped with it, or
+	// with its read's capture time if that is later.
+	double LastSendTimeSeconds = 0.0;
+	// Whether a decode the watcher launched answered a color request since the game thread's last send.
+	bool bColorRequestedSinceSend = false;
+	// The lidar's liveness for the readback watcher: each read holds it weakly and the watcher launches
+	// the decode through it. BeginPlay sets Lidar and EndPlay clears it under the lock, so a launch in
+	// progress finishes before EndPlay waits for the decodes, and none starts after it.
+	struct FLaunchHandle
+	{
+		FCriticalSection Lock;
+		UTempoLidar* Lidar = nullptr;
+	};
+	TSharedRef<FLaunchHandle> LaunchHandle = MakeShared<FLaunchHandle>();
 
 	// Tile slots (fixed size: L=0, C=1, R=2). Stable storage — indices are never invalidated
 	// and held addresses remain valid across reconfigures. Transient: runtime-only state.

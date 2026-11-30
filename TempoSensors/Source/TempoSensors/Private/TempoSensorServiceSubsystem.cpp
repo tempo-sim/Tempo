@@ -144,11 +144,18 @@ void UTempoSensorServiceSubsystem::OnWorldTickEnd(UWorld* World, ELevelTick Tick
 		}
 	}
 
+	// The sensors that render no lighting first (a lidar without color), then the others, each group in
+	// its usual order. Such a capture is short on the render thread and the GPU, and a client takes its
+	// sweep as soon as it is read back; recorded behind the cameras, it was read back only after every
+	// camera's frame. It touches none of the lighting state the cameras' captures share, so what each
+	// capture renders, and the order of the cameras among themselves, is unchanged.
 	TArray<ITempoSensorInterface*> Sensors;
-	ForEachActiveSensor([&Sensors](ITempoSensorInterface* Sensor)
+	TArray<ITempoSensorInterface*> LitSensors;
+	ForEachActiveSensor([&Sensors, &LitSensors](ITempoSensorInterface* Sensor)
 	{
-		Sensors.Add(Sensor);
+		(Sensor->RendersLighting() ? LitSensors : Sensors).Add(Sensor);
 	});
+	Sensors.Append(LitSensors);
 
 	// Poll the readbacks ahead of this frame's captures and behind each one. A fence that signals while
 	// the render thread works through the captures is then read back between them. Otherwise a client
@@ -239,6 +246,14 @@ namespace
 		for (const TFuture<void>& SendMeasurementsTask : SendMeasurementsTasks)
 		{
 			SendMeasurementsTask.Wait();
+		}
+		// A sensor whose own decode (launched by the readback watcher or the render thread) was still in
+		// flight launched nothing above and returned no future, so wait for that decode too. It is
+		// counted in flight in the same critical section that records it for WaitForDecodes, so any
+		// decode that held a send back is waited for here.
+		for (ITempoSensorInterface* Sensor : Sensors)
+		{
+			Sensor->WaitForDecodes();
 		}
 	}
 }
