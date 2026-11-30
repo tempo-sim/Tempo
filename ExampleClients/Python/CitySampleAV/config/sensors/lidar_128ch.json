@@ -15,7 +15,7 @@
   "horizontal_fov_deg": 360.0,
   "vertical_beams": 128,
   "vertical_fov_deg": 45.0,
-  "range_m": [0.5, 5000.0],
+  "range_m": [0.5, 200.0],
   "participating_media": false,
   "range_noise_stddev_m": 0.03,
   "max_angle_of_incidence_deg": 90.0,
