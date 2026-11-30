@@ -6,6 +6,6 @@
   ],
   "lidar_color": "color",
   "sensors": [
-    { "name": "RoofLidar", "sensor": "lidar_os1_128", "anchor": "roof_center", "offset_m": [0.0, 0.0, 0.30] }
+    { "name": "RoofLidar", "sensor": "lidar_128ch", "anchor": "roof_center", "offset_m": [0.0, 0.0, 0.30] }
   ]
 }

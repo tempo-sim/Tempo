@@ -7,7 +7,7 @@ as an autonomous-vehicle sensor simulator. One Python client:
    lights and yields to other traffic, with no driving code here — choosing the vehicle by model,
    by category, or at random;
 2. **mounts a sensor rig on it**, described in JSON per vehicle category: by default a 64-channel
-   lidar (an Ouster OS1-64), a 90° pinhole camera and a 170° fisheye;
+   lidar, a 90° pinhole camera and a 170° fisheye;
 3. **configures the sensors through the reflected API** (`city_sample.reflected`, generated for
    this exact build when you package), so every property it writes is type-checked;
 4. **labels the city** with semantic classes (road, sidewalk, building, vehicle types,
@@ -247,8 +247,7 @@ sensor at 10 Hz, recording color, label, depth and lidar:
 | `FrontCamera` | 960 × 540 pinhole, 90° horizontal FOV. Renders 1 view. |
 | `FisheyeCamera` | 960 × 600 KannalaBrandt, 170° horizontal (about 106° vertical). Renders 2 views, stitched. |
 
-The lidar is now an OS1-64, the same 1024 × 64 beams but with a 90 m range (0.5–90 m), which these
-figures predate.
+The lidar's range is now 0.5–90 m, with the same 1024 × 64 beams; these figures predate that.
 
 Measured over 90 s of sim time with a moving car (522 m, two handovers), recording everything:
 - a **real-time factor of 0.97 while streaming**, which is 9.5 synchronized frames/s from every

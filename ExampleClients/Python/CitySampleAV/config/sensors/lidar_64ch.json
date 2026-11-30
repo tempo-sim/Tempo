@@ -1,7 +1,7 @@
 {
   "_comment": [
-    "An Ouster OS1-64 spinning lidar: 64 uniform beams over a symmetric 45 degree vertical FOV,",
-    "1024 columns per revolution (its 1024x10 mode), 90 m range. 360 degrees renders as 3 views of 120.",
+    "A 64-channel spinning lidar: 64 uniform beams over a symmetric 45 degree vertical FOV, 1024",
+    "columns per revolution, 90 m range. 360 degrees renders as 3 views of 120.",
     "Participating media (attenuation and backscatter in dust, smoke and fog) is off: CitySample's",
     "streets have none, and it costs GPU time every scan. Each range gets a Gaussian error of 3 cm",
     "standard deviation along its beam (range_noise_stddev_m; add range_noise_stddev_fraction for",
