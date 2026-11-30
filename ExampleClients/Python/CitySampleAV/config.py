@@ -27,6 +27,13 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 CONFIG_DIR = Path(__file__).resolve().parent / "config"
 
+# What a rig's `lidar_color` may be: tempo_rerun.loggers.lidar.LIDAR_SIGNALS, kept here so the config
+# loads without rerun.
+LIDAR_COLORS = ("intensity", "distance", "reflectivity", "label", "instance", "color")
+
+# A TempoLidar's ETempoLidarSamplingStrategy: how its rendered pixel grid is sized from the beam width.
+LIDAR_SAMPLING_STRATEGIES = ("Simple", "Conservative")
+
 LENS_MODELS = ("Pinhole", "BrownConrady", "Rational", "KannalaBrandt", "DoubleSphere")
 ANCHORS = ("origin", "roof_center", "front_top", "front_bumper", "rear_bumper")
 
@@ -121,6 +128,12 @@ class LidarConfig:
     # range_noise_stddev_fraction of the range. 0 and 0: noiseless.
     range_noise_stddev_m: float = 0.0
     range_noise_stddev_fraction: float = 0.0
+    # The most oblique a beam may hit a surface and still return, in degrees from the surface
+    # normal, 0-90 (90: any angle). None: the TempoLidar's own default (87.5).
+    max_angle_of_incidence_deg: Optional[float] = None
+    # "Simple" or "Conservative" (no rendered pixel coarser than a beam width anywhere in the FOV:
+    # more pixels). None: the TempoLidar's own default (Simple).
+    sampling_strategy: Optional[str] = None
     unreal_properties: Dict[str, object] = field(default_factory=dict)
 
 
@@ -174,6 +187,13 @@ def load_sensor(name: str, config_dir: Path = CONFIG_DIR) -> SensorConfig:
         if noise_m < 0 or noise_fraction < 0:
             raise ConfigError(f"{path}: 'range_noise_stddev_m' and 'range_noise_stddev_fraction' "
                               f"can't be negative")
+        incidence = _get(data, "max_angle_of_incidence_deg", path, float, None)
+        if incidence is not None and not 0.0 <= incidence <= 90.0:
+            raise ConfigError(f"{path}: 'max_angle_of_incidence_deg' must be in [0, 90], got {incidence}")
+        sampling = _get(data, "sampling_strategy", path, str, None)
+        if sampling is not None and sampling not in LIDAR_SAMPLING_STRATEGIES:
+            raise ConfigError(f"{path}: 'sampling_strategy' must be one of {LIDAR_SAMPLING_STRATEGIES}, "
+                              f"got {sampling!r}")
         return LidarConfig(name=name, rate_hz=rate,
                            horizontal_beams=_get(data, "horizontal_beams", path, int),
                            horizontal_fov_deg=_get(data, "horizontal_fov_deg", path, float, 360.0),
@@ -184,6 +204,8 @@ def load_sensor(name: str, config_dir: Path = CONFIG_DIR) -> SensorConfig:
                            participating_media=_get(data, "participating_media", path, bool, True),
                            range_noise_stddev_m=noise_m,
                            range_noise_stddev_fraction=noise_fraction,
+                           max_angle_of_incidence_deg=incidence,
+                           sampling_strategy=sampling,
                            unreal_properties=passthrough)
 
     raise ConfigError(f"{path}: 'type' must be 'camera' or 'lidar', got {kind!r}")
@@ -204,6 +226,9 @@ class Mount:
 class RigConfig:
     name: str
     mounts: List[Mount]
+    # How the viewer colors this rig's lidar points unless --lidar-color says otherwise. None: the
+    # client's default.
+    lidar_color: Optional[str] = None
 
 
 def load_rig(name: str, config_dir: Path = CONFIG_DIR) -> RigConfig:
@@ -231,7 +256,10 @@ def load_rig(name: str, config_dir: Path = CONFIG_DIR) -> RigConfig:
         ))
     if not mounts:
         raise ConfigError(f"{path}: 'sensors' is empty")
-    return RigConfig(name=name, mounts=mounts)
+    lidar_color = _get(data, "lidar_color", path, str, None)
+    if lidar_color is not None and lidar_color not in LIDAR_COLORS:
+        raise ConfigError(f"{path}: 'lidar_color' must be one of {LIDAR_COLORS}, got {lidar_color!r}")
+    return RigConfig(name=name, mounts=mounts, lidar_color=lidar_color)
 
 
 # -- vehicles -----------------------------------------------------------------------------------

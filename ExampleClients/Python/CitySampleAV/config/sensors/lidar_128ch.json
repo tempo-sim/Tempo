@@ -1,0 +1,23 @@
+{
+  "_comment": [
+    "A 128-channel spinning lidar: 128 uniform beams over a symmetric 45 degree vertical FOV, 2048",
+    "columns per revolution, a 200 m range, and returns at any angle of incidence",
+    "(max_angle_of_incidence_deg 90; the TempoLidar's default, 87.5, drops beams that graze a",
+    "surface). Four times lidar_64ch's points per scan.",
+    "Conservative sampling renders enough pixels that none is coarser than a beam width anywhere in",
+    "the FOV (Simple, the default, meets that only on average, with fewer pixels).",
+    "360 degrees renders as 3 views of 120. Participating media is off and each range gets 3 cm of",
+    "Gaussian noise, as in lidar_64ch.json."
+  ],
+  "type": "lidar",
+  "rate_hz": 10.0,
+  "horizontal_beams": 2048,
+  "horizontal_fov_deg": 360.0,
+  "vertical_beams": 128,
+  "vertical_fov_deg": 45.0,
+  "range_m": [0.5, 200.0],
+  "participating_media": false,
+  "range_noise_stddev_m": 0.03,
+  "max_angle_of_incidence_deg": 90.0,
+  "sampling_strategy": "Conservative"
+}

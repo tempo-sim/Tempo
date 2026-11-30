@@ -1,0 +1,11 @@
+{
+  "_comment": [
+    "A single 2048 x 128, 200 m roof lidar, mounted where default.json's RoofLidar is, and no cameras.",
+    "`lidar_color` is how the viewer colors its points unless --lidar-color is given: \"color\" is",
+    "the scene's color where each beam lands."
+  ],
+  "lidar_color": "color",
+  "sensors": [
+    { "name": "RoofLidar", "sensor": "lidar_128ch", "anchor": "roof_center", "offset_m": [0.0, 0.0, 0.30] }
+  ]
+}

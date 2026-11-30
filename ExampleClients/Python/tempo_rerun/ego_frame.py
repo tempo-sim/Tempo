@@ -21,7 +21,7 @@ own entity -- so it follows ``follow_entity``, an empty child of it.
 """
 
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import numpy as np
 import rerun as rr
@@ -40,28 +40,10 @@ def follow_entity(entity: str) -> str:
     return f"{entity}/follow"
 
 
-def _rotation_matrix(q) -> np.ndarray:
-    """3x3 rotation matrix of unit quaternion q (x, y, z, w)."""
-    x, y, z, w = q
-    return np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ])
-
-
-def _rt(transform):
-    """(rotation matrix, translation) of a TempoCore.Transform."""
-    r = transform.rotation
-    loc = transform.location
-    return (_rotation_matrix(conv.euler_rpy_to_quat(r.r, r.p, r.y)),
-            np.array([loc.x, loc.y, loc.z]))
-
-
 def points_in_frame(xyz: np.ndarray, sensor_transform, frame_transform) -> np.ndarray:
     """Sensor-local points expressed in another frame (both transforms in the world frame)."""
-    rs, ts = _rt(sensor_transform)
-    rf, tf = _rt(frame_transform)
+    rs, ts = conv.transform_rt(sensor_transform)
+    rf, tf = conv.transform_rt(frame_transform)
     # p_frame = Rf^T (Rs p + ts - tf), done as one matrix product for all the points.
     rotation = rf.T @ rs
     offset = rf.T @ (ts - tf)
@@ -100,11 +82,23 @@ class _Stream:
 
 class EgoFrameLogger:
     def __init__(self, entity: str, lidar_keys, *, lidar_mode: str = "intensity", remap=None,
-                 ground_truth: bool = True, show_labels: bool = False, max_wait_s: float = 1.0):
+                 ground_truth: bool = True, show_labels: bool = False, max_wait_s: float = 1.0,
+                 persisted_entities: Optional[Dict[str, str]] = None, show_boxes: bool = True,
+                 point_radius: Optional[float] = None, point_shading: Optional[str] = None):
         """`entity`: the ego's entity. `lidar_keys`: every lidar whose scans make up a step's cloud.
         `ground_truth`: wait for a step's boxes too (False when the ground-truth stream isn't run).
         `max_wait_s`: the most sim time a step waits on a missing part, measured by the newest scan,
-        before it is logged with what it has (or dropped, with no ego state at all)."""
+        before it is logged with what it has (or dropped, with no ego state at all).
+        `persisted_entities`: lidar key -> entity, to persist the clouds in the viewer instead of
+        logging them in the ego's frame. Each scan is then logged in the world frame on its lidar's
+        entity (``conv.persisted_cloud_entity``), right after the step's pose and boxes, so a view
+        showing a time range of that entity (``blueprint.build_blueprint``'s ``persisted_clouds``)
+        shows each scan where it was captured. In the ego's frame the clouds would ride along with
+        the car: rerun places data shown over a time range by its entity's latest transform. The
+        cloud is then a separate update, so a live viewer can show it a step behind the boxes.
+        `show_boxes`: False draws no 3D boxes, the ego's included (pass ground_truth=False too).
+        `point_radius`: the lidar points' radius as rerun takes it (negative: UI points);
+        `point_shading`: "flat" or "gradient". None for either: rerun's default."""
         self.entity = entity
         self.lidar_keys = tuple(lidar_keys)
         self.lidar_mode = lidar_mode
@@ -112,6 +106,9 @@ class EgoFrameLogger:
         self.ground_truth = ground_truth
         self.show_labels = show_labels
         self.max_wait_s = max_wait_s
+        self.persisted_entities = dict(persisted_entities or {})
+        self.show_boxes = show_boxes
+        self.radii = lidar_logger.point_style(point_radius, point_shading)
         # Every sink call and every log happens under this lock, so steps go out in order and none
         # goes out after close().
         self._lock = threading.Lock()
@@ -174,25 +171,39 @@ class EgoFrameLogger:
                     continue
                 return
             del self._scans[t]
-            self._log(t, list(scans.values()), ego, actors)
+            self._log(t, scans, ego, actors)
             self._ego.prune(t)
             self._actors.prune(t)
 
-    def _log(self, time_s: float, scans: List, ego, actors) -> None:
+    def _log(self, time_s: float, scans: Dict[str, object], ego, actors) -> None:
+        persist = bool(self.persisted_entities)
         clouds, colors = [], {}
-        for scan in scans:
-            clouds.append(points_in_frame(scan.xyz, scan.capture_transform, ego.transform))
-            for name, value in lidar_logger.colorize(scan, self.lidar_mode, self.remap).items():
-                colors.setdefault(name, []).append(np.asarray(value))
+        if not persist:
+            for scan in scans.values():
+                clouds.append(points_in_frame(scan.xyz, scan.capture_transform, ego.transform))
+                for name, value in lidar_logger.colorize(scan, self.lidar_mode, self.remap).items():
+                    colors.setdefault(name, []).append(np.asarray(value))
         xyz = np.concatenate(clouds) if clouds else np.zeros((0, 3), np.float32)
         colors = {name: np.concatenate(parts) for name, parts in colors.items()}
-        if actors is not None:
+        if not self.show_boxes:
+            boxes = []
+        elif actors is not None:
             states, class_ids = actors
-            boxes = world_logger._boxes(states, class_ids, show_labels=self.show_labels, frame=ego.transform)
+            boxes = [world_logger._boxes(states, class_ids, show_labels=self.show_labels, frame=ego.transform)]
         else:
-            boxes = rr.Boxes3D(centers=np.zeros((0, 3), np.float32), half_sizes=np.zeros((0, 3), np.float32))
+            boxes = [rr.Boxes3D(centers=np.zeros((0, 3), np.float32), half_sizes=np.zeros((0, 3), np.float32))]
         set_sim_time(conv.SIM_TIME, time_s)
-        # The one update: pose, cloud and boxes together.
-        rr.log(self.entity, conv.transform_to_rerun(ego.transform), rr.Points3D(xyz, **colors), boxes)
+        if persist:
+            rr.log(self.entity, conv.transform_to_rerun(ego.transform), *boxes)
+            for key, scan in scans.items():
+                entity = self.persisted_entities.get(key)
+                if entity is not None:
+                    rr.log(entity, rr.Points3D(conv.points_in_world(scan.xyz, scan.capture_transform),
+                                               **lidar_logger.colorize(scan, self.lidar_mode, self.remap),
+                                               **self.radii))
+        else:
+            # The one update: pose, cloud and boxes together.
+            rr.log(self.entity, conv.transform_to_rerun(ego.transform), rr.Points3D(xyz, **colors, **self.radii), *boxes)
         # The ego's own box sits still in its frame, so it needn't be part of the update.
-        world_logger._log_actor_box(ego, self.entity, show_labels=self.show_labels)
+        if self.show_boxes:
+            world_logger._log_actor_box(ego, self.entity, show_labels=self.show_labels)
