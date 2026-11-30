@@ -8,8 +8,6 @@ public class TempoMovementROSBridge : TempoModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		OptimizeCode = CodeOptimization.Never;
-
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{

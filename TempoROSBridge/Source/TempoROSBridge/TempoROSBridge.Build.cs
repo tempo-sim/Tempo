@@ -9,8 +9,6 @@ public class TempoROSBridge : TempoModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		OptimizeCode = CodeOptimization.Never;
-
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{
