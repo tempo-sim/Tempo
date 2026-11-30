@@ -9,12 +9,14 @@ loop it was made on. Each stream is a task; decoding and logging run on worker t
 """
 
 import asyncio
+import math
 import random
 import time
 from collections import Counter
 from dataclasses import replace
 from typing import List, Optional
 
+import numpy as np
 import rerun as rr
 
 import tempo_sim.tempo_core as tc
@@ -111,6 +113,8 @@ class Session:
         self._ego: Optional[ego_mod.Ego] = None
         self._mounted: Optional[MountedRig] = None
         self.ego_frame: Optional[EgoFrameLogger] = None
+        # How the viewer colors lidar points: --lidar-color, else the mounted rig's, else reflectivity.
+        self.lidar_color: str = args.lidar_color or "reflectivity"
         self.stop = asyncio.Event()
 
     @property
@@ -157,9 +161,41 @@ class Session:
         # Combined, the ego's entity holds the boxes, and rerun drops box centers on a view's origin
         # entity, so the view follows an empty child of it instead.
         follow = follow_entity(EGO_ENTITY) if self._combined(mounted) else EGO_ENTITY
+        persisted = {e: self.args.lidar_persist_s for e in self._persisted_entities(mounted).values()}
         return build_blueprint(mounted.infos, self._active(mounted), follow_entity=follow,
                                column_per_camera=True, frustums_in_3d=False, camera_columns=columns,
-                               sensor_share=SENSOR_SHARE)
+                               sensor_share=SENSOR_SHARE, persisted_clouds=persisted,
+                               eye=self._lidar_eye(mounted))
+
+    def _lidar_eye(self, mounted: MountedRig):
+        """--view-from-lidar: (position, look target) in the vehicle's frame, at the chosen lidar's
+        origin looking 10 m along its x axis. None to keep the default eye."""
+        name = self.args.view_from_lidar
+        if name is None:
+            return None
+        lidars = [s for s in mounted.sensors if isinstance(s.config, LidarConfig)]
+        chosen = next((s for s in lidars if not name or s.name == name), None)
+        if chosen is None:
+            print(f"  ! --view-from-lidar: rig '{mounted.rig.name}' has no lidar "
+                  f"{name!r} (it has {[s.name for s in lidars]}); keeping the default view.")
+            return None
+        r, p, y = (math.radians(a) for a in chosen.rpy_deg)
+        forward = conv.rotation_matrix(conv.euler_rpy_to_quat(r, p, y))[:, 0]
+        position = np.array(chosen.position_m)
+        return tuple(position.tolist()), tuple((position + 10.0 * forward).tolist())
+
+    def _persisted_entities(self, mounted: MountedRig) -> dict:
+        """Lidar key -> the world-frame entity its clouds persist on (--lidar-persist-s), or {} when
+        the viewer shows only each lidar's latest scan."""
+        if self.args.lidar_persist_s <= 0:
+            return {}
+        return {s.key: conv.persisted_cloud_entity(s.entity_path) for s in mounted.infos if s.is_lidar}
+
+    @property
+    def _point_radius(self) -> Optional[float]:
+        """--lidar-point-size as rerun's radius: negative is in UI points."""
+        size = self.args.lidar_point_size
+        return None if size is None else -0.5 * size
 
     def _combined(self, mounted: MountedRig) -> bool:
         """Whether the lidar, ego and boxes are logged as one update (tempo_rerun.ego_frame)."""
@@ -187,6 +223,7 @@ class Session:
         await ego_mod.adopt(ego)
         await self.labels.label_ego()
         rig: RigConfig = load_rig(self.args.rig or ego.entry.rig)
+        self.lidar_color = self.args.lidar_color or rig.lidar_color or "reflectivity"
         # In Fixed Step a sensor captures on the steps that fall on multiples of its period, so a
         # sensor at the step rate captures on every step, all of them together. Use that unless a
         # rate was asked for.
@@ -246,18 +283,26 @@ class Session:
         # a live viewer can't show one before the others (tempo_rerun.ego_frame). One per car: the
         # last car's unfinished steps die with it.
         lidars = [s for s in self.mounted.infos if s.is_lidar]
+        persisted = self._persisted_entities(self.mounted)
+        # The actors' 3D boxes: streamed to show them, or to record them.
+        stream_actors = self.args.ground_truth_radius_m > 0 and (self.args.boxes_3d or rec is not None)
+        show_actors = viz and self.args.boxes_3d and self.args.ground_truth_radius_m > 0
         frame = None
         if viz and self._combined(self.mounted):
-            frame = EgoFrameLogger(EGO_ENTITY, [s.key for s in lidars], lidar_mode=self.args.lidar_color,
-                                   remap=self.remap, ground_truth=self.args.ground_truth_radius_m > 0)
+            frame = EgoFrameLogger(EGO_ENTITY, [s.key for s in lidars], lidar_mode=self.lidar_color,
+                                   remap=self.remap, ground_truth=show_actors,
+                                   persisted_entities=persisted, show_boxes=self.args.boxes_3d,
+                                   point_radius=self._point_radius,
+                                   point_shading=self.args.lidar_point_shading)
         self.ego_frame = frame
         for s in self.mounted.infos:
             if s.is_lidar:
                 def count(_scan, name=s.name):
                     self.revolutions[name] += 1
                 self._spawn(lidar_logger.stream_lidar(
-                    s, self.args.lidar_color, remap=self.remap, visualize=viz,
-                    sink=frame.lidar_sink(s.key) if frame else None,
+                    s, self.lidar_color, remap=self.remap, visualize=viz,
+                    sink=frame.lidar_sink(s.key) if frame else None, persist=s.key in persisted,
+                    point_radius=self._point_radius, point_shading=self.args.lidar_point_shading,
                     taps=[count] + ([rec.lidar_tap(s.name, self.remap)] if rec else [])),
                     f"{s.name}:points", self.stream_tasks)
                 continue
@@ -285,14 +330,14 @@ class Session:
 
         self._spawn(world_logger.stream_ego(
             self.ego.name, entity=EGO_ENTITY, visualize=viz, show_labels=False,
-            sink=frame.ego_sink if frame else None,
+            show_box=self.args.boxes_3d, sink=frame.ego_sink if frame else None,
             taps=[rec.ego_tap()] if rec else []),
             "ego", self.stream_tasks)
-        if self.args.ground_truth_radius_m > 0:
+        if stream_actors:
             self._spawn(world_logger.stream_ground_truth(
                 self.ego.name, search_radius_m=self.args.ground_truth_radius_m, exclude=[self.ego.name],
-                classify=self._box_class, visualize=viz, show_labels=False,
-                sink=frame.actors_sink if frame else None,
+                classify=self._box_class, visualize=show_actors, show_labels=False,
+                sink=frame.actors_sink if frame and show_actors else None,
                 taps=[rec.actors_tap(self.actor_labels.semantic)] if rec else []),
                 "ground_truth", self.stream_tasks)
 

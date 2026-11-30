@@ -7,7 +7,7 @@ as an autonomous-vehicle sensor simulator. One Python client:
    lights and yields to other traffic, with no driving code here — choosing the vehicle by model,
    by category, or at random;
 2. **mounts a sensor rig on it**, described in JSON per vehicle category: by default a 64-channel
-   lidar, a 90° pinhole camera and a 170° fisheye;
+   lidar (an Ouster OS1-64), a 90° pinhole camera and a 170° fisheye;
 3. **configures the sensors through the reflected API** (`city_sample.reflected`, generated for
    this exact build when you package), so every property it writes is type-checked;
 4. **labels the city** with semantic classes (road, sidewalk, building, vehicle types,
@@ -77,9 +77,15 @@ CitySampleAV.py --record out/run1                # visualize and record
 CitySampleAV.py --no-viz --record out/run1 --sim-duration-s 120   # 1200 frames per sensor, headless client
 CitySampleAV.py --save-rrd run1.rrd              # keep the Rerun session too (raw images: ~1.5 GB/min)
 CitySampleAV.py --label-type semantic            # semantic ids straight from the sim, no 2D boxes
-CitySampleAV.py --lidar-color label              # or intensity, distance, instance, color (default reflectivity)
+CitySampleAV.py --lidar-color label              # or intensity, distance, instance, color (default: the rig's, else reflectivity)
+CitySampleAV.py --no-3d-boxes                    # no 3D boxes in the viewer, the ego's included (still recorded)
+CitySampleAV.py --lidar-point-size 1             # lidar points 1 pixel across, at any distance
+CitySampleAV.py --lidar-point-shading flat       # solid-colored points, not shaded like spheres
+CitySampleAV.py --view-from-lidar                # 3D view's eye at the (first) lidar, looking along it
 CitySampleAV.py --rig my_rig                     # config/rigs/my_rig.json for every vehicle
 CitySampleAV.py --rig surround                   # five cameras (front, left, right, rear, fisheye) + lidar
+CitySampleAV.py --rig camdar                     # one 2048 x 128, 200 m roof lidar colored by the scene, no cameras
+CitySampleAV.py --lidar-persist-s 2              # keep each lidar scan in the viewer for 2 s of sim time
 CitySampleAV.py --rate-hz 30                     # every sensor at 30 Hz instead of its JSON rate
 CitySampleAV.py --lidar-range-noise-m 0.05       # 5 cm range noise on every lidar (configs ship with 3 cm)
 CitySampleAV.py --depth-view-max-m 1000          # color depth out to 1 km in the viewer (default 200 m)
@@ -105,7 +111,7 @@ Everything is in [`config/`](config):
 | File | What it says |
 |---|---|
 | `sensors/*.json` | What each sensor *is*: rate, resolution, FOV, lens model (Pinhole, BrownConrady, Rational, KannalaBrandt, DoubleSphere) and coefficients; lidar beams, FOV, range, or a per-channel `elevations_deg` beam pattern. |
-| `rigs/*.json` | Which sensors a vehicle carries and **where**: an `anchor` (`roof_center`, `front_top`, `front_bumper`, `rear_bumper`, `origin`) computed from the vehicle's own bounding box, plus an offset and orientation, in the vehicle frame (x forward, y left, z up, meters). One rig therefore fits a coupe and a van. A category can still have a layout of its own, through `rigs_by_category` in `vehicles.json`. |
+| `rigs/*.json` | Which sensors a vehicle carries and **where**: an `anchor` (`roof_center`, `front_top`, `front_bumper`, `rear_bumper`, `origin`) computed from the vehicle's own bounding box, plus an offset and orientation, in the vehicle frame (x forward, y left, z up, meters). One rig therefore fits a coupe and a van. An optional `lidar_color` sets how the viewer colors the rig's lidar points, when `--lidar-color` isn't given. A category can still have a layout of its own, through `rigs_by_category` in `vehicles.json`. |
 | `vehicles.json` | The 12 CitySample cars, vans and trucks the client may adopt as the ego (never the bus), their category, and which rig each gets. |
 | `labels.json` | The semantic classes, their colors, the rules that assign them, which are "stuff" (`"instanced": false`), and which get boxes (`box_classes`). |
 
@@ -161,12 +167,14 @@ kinds:
   behind a truck gets a box around its visible half. They are drawn over each camera's color image.
 - **3D boxes are the actors' ground truth**: local bounds placed by the actor's pose, for the
   moving actors within `--ground-truth-radius-m` (80 m) of the ego. They are drawn in the 3D view,
-  colored by class. In the viewer they, the ego and the lidar cloud are logged together, as one
+  colored by class (`--no-3d-boxes` hides them and the ego's own, and still records them). In the viewer they, the ego and the lidar cloud are logged together, as one
   update on the ego's entity per lidar scan (in the ego's frame; the 3D view follows its empty
   child `world/ego/follow`). Actor states arrive a step or two before the lidar's readback, and a
   live viewer shows separately logged entities as it ingests them, so logged apart the cloud would
   trail the boxes around it. `--no-lidar-sync` logs them apart anyway, each as it arrives. The
-  recording is unaffected either way.
+  recording is unaffected either way. `--lidar-persist-s S` keeps each scan on screen for S seconds of sim
+  time, where it was captured, so the cloud builds up as the car drives. Those clouds are logged in
+  the world frame, apart from the ego's update, so live they can trail the boxes by a step.
 
 **Known gaps**, as a starting point for iterating:
 
@@ -238,6 +246,9 @@ sensor at 10 Hz, recording color, label, depth and lidar:
 | `RoofLidar` | 1024 × 64 beams, 360° × 45°, 0.5–120 m, participating media off. Renders 3 views (120° each). |
 | `FrontCamera` | 960 × 540 pinhole, 90° horizontal FOV. Renders 1 view. |
 | `FisheyeCamera` | 960 × 600 KannalaBrandt, 170° horizontal (about 106° vertical). Renders 2 views, stitched. |
+
+The lidar is now an OS1-64, the same 1024 × 64 beams but with a 90 m range (0.5–90 m), which these
+figures predate.
 
 Measured over 90 s of sim time with a moving car (522 m, two handovers), recording everything:
 - a **real-time factor of 0.97 while streaming**, which is 9.5 synchronized frames/s from every

@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional
 
 import tempo_sim
 
-from tempo_rerun.loggers.lidar import LIDAR_SIGNALS
+from tempo_rerun.loggers.lidar import LIDAR_SIGNALS, POINT_SHADINGS
 
 # What --launch means given no EXE: find the packaged build.
 AUTO = "<auto>"
@@ -125,8 +125,28 @@ def parse_args(argv=None):
     g.add_argument("--record-workers", type=int, default=0, metavar="N",
                    help="With --record, how many processes write the files. Default: a quarter of "
                         "the logical CPUs, from 2 to 8.")
-    g.add_argument("--lidar-color", choices=LIDAR_SIGNALS, default="reflectivity",
-                   help="What colors the lidar points in the viewer (default: reflectivity).")
+    g.add_argument("--lidar-color", choices=LIDAR_SIGNALS, default=None,
+                   help="What colors the lidar points in the viewer. Default: the rig's own "
+                        "'lidar_color', else reflectivity.")
+    g.add_argument("--lidar-point-size", type=float, default=None, metavar="PX",
+                   help="Draw lidar points this many screen pixels across (rerun UI points), at any "
+                        "distance. Default: rerun's own size.")
+    g.add_argument("--lidar-point-shading", choices=POINT_SHADINGS, default=None,
+                   help="Shade lidar points flat (one solid color each) or with a gradient (like "
+                        "small spheres). Default: rerun's own.")
+    g.add_argument("--view-from-lidar", nargs="?", const="", default=None, metavar="NAME",
+                   help="Start the 3D view's eye at a lidar's origin, looking along it, riding with "
+                        "the car (first-person: WASD moves it). NAME picks the lidar (e.g. "
+                        "RoofLidar); with none, the rig's first lidar.")
+    g.add_argument("--no-3d-boxes", dest="boxes_3d", action="store_false",
+                   help="Don't draw 3D bounding boxes in the viewer: neither the actors' around the "
+                        "ego nor the ego's own. With --record the actors' are still recorded.")
+    g.add_argument("--lidar-persist-s", type=float, default=0.0, metavar="S",
+                   help="Keep each lidar scan's points in the viewer for S seconds of sim time, in "
+                        "the world where they were captured, so the cloud builds up as the car drives. "
+                        "0 (default) shows only the latest scan. The clouds are then logged in the "
+                        "world frame, a separate update from the ego and its boxes, so a live viewer "
+                        "can show the newest scan a step after the boxes. Recording is unaffected.")
     g.add_argument("--no-lidar-sync", action="store_true",
                    help="Log the lidar cloud, the ego and the actor boxes to the viewer separately, "
                         "each as it arrives, instead of together as one update per lidar scan. They "
@@ -143,6 +163,10 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.no_depth:
         args.depth, args.no_record_depth = False, True
+    if args.lidar_point_size is not None and args.lidar_point_size <= 0:
+        p.error("--lidar-point-size must be positive")
+    if args.lidar_persist_s < 0:
+        p.error("--lidar-persist-s can't be negative")
     return args
 
 

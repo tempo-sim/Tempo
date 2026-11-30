@@ -22,6 +22,7 @@ is here (`euler_rpy_to_quat` order, or the up-axis below) — nowhere else.
 import math
 import re
 
+import numpy as np
 import rerun as rr
 
 # Tempo's right-handed world is Z-up (matches the lidar spherical->cartesian
@@ -63,6 +64,31 @@ def transform_to_rerun(transform) -> rr.Transform3D:
     )
 
 
+def rotation_matrix(q) -> np.ndarray:
+    """3x3 rotation matrix of unit quaternion q (x, y, z, w)."""
+    x, y, z, w = q
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])
+
+
+def transform_rt(transform):
+    """(rotation matrix, translation) of a TempoCore.Transform."""
+    r = transform.rotation
+    loc = transform.location
+    return (rotation_matrix(euler_rpy_to_quat(r.r, r.p, r.y)),
+            np.array([loc.x, loc.y, loc.z]))
+
+
+def points_in_world(xyz: np.ndarray, sensor_transform) -> np.ndarray:
+    """Sensor-local points expressed in the world frame (`sensor_transform` is the sensor's pose in
+    the world)."""
+    rotation, offset = transform_rt(sensor_transform)
+    return (xyz.astype(np.float64) @ rotation.T + offset).astype(np.float32)
+
+
 def box_center_half(box):
     """TempoCore.Box (min/max corners) -> (center [x,y,z], half_sizes [x,y,z])."""
     center = [
@@ -90,6 +116,14 @@ def _san(part: str) -> str:
 
 def sensor_entity(owner: str, sensor: str) -> str:
     return f"{WORLD}/sensors/{_san(owner)}/{_san(sensor)}"
+
+
+def persisted_cloud_entity(sensor_entity_path: str) -> str:
+    """Where a lidar's persisted clouds go: in the world frame, under no moving parent, so each scan
+    stays where it was captured while the viewer shows it (tempo_rerun.blueprint's
+    ``persisted_clouds``). Derived from the sensor's own entity, so it is as stable as that is."""
+    tail = sensor_entity_path[len(WORLD) + 1:] if sensor_entity_path.startswith(WORLD + "/") else sensor_entity_path
+    return f"{WORLD}/persisted/{tail}"
 
 
 def ground_truth_entity(actor: str) -> str:

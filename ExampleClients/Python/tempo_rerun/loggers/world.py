@@ -26,10 +26,11 @@ from .._compat import set_sim_time
 from ..streaming import pump
 
 
-def _log_actor_state(state, entity=None, class_id=None, show_labels=True):
+def _log_actor_state(state, entity=None, class_id=None, show_labels=True, show_box=True):
     entity = entity or conv.ground_truth_entity(state.name)
     rr.log(entity, conv.transform_to_rerun(state.transform))
-    _log_actor_box(state, entity, class_id, show_labels)
+    if show_box:
+        _log_actor_box(state, entity, class_id, show_labels)
 
 
 def _log_actor_box(state, entity, class_id=None, show_labels=True):
@@ -43,10 +44,11 @@ def _log_actor_box(state, entity, class_id=None, show_labels=True):
                                        show_labels=show_labels))
 
 
-async def stream_ego(track_actor, *, entity=None, visualize=True, taps=(), show_labels=True, sink=None):
+async def stream_ego(track_actor, *, entity=None, visualize=True, taps=(), show_labels=True, sink=None,
+                     show_box=True):
     """Stream the tracked actor itself (the near-query may not include its center).
     `entity` overrides where it is logged (default: its ground-truth entity). `show_labels` False
-    draws its box without the actor's name. `sink`, if given, receives each ActorState to show
+    draws its box without the actor's name; `show_box` False logs only its pose. `sink`, if given, receives each ActorState to show
     instead of this logging it (tempo_rerun.ego_frame)."""
     taps = tuple(taps)
 
@@ -56,7 +58,7 @@ async def stream_ego(track_actor, *, entity=None, visualize=True, taps=(), show_
                 sink(state)
             else:
                 set_sim_time(conv.SIM_TIME, state.timestamp_s)
-                _log_actor_state(state, entity, show_labels=show_labels)
+                _log_actor_state(state, entity, show_labels=show_labels, show_box=show_box)
         for tap in taps:
             tap(state)
 

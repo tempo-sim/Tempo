@@ -156,6 +156,21 @@ class ScanAccumulator:
         return finished
 
 
+POINT_SHADINGS = ("flat", "gradient")
+
+
+def point_style(radius=None, shading=None) -> dict:
+    """rr.Points3D kwargs for a point radius (negative: UI points) and a shading (POINT_SHADINGS);
+    either None leaves rerun's default."""
+    style = {}
+    if radius is not None:
+        style["radii"] = radius
+    if shading is not None:
+        style["point_shading"] = {"flat": rr.components.PointShading.Flat,
+                                  "gradient": rr.components.PointShading.Gradient}[shading]
+    return style
+
+
 def colorize(scan: AssembledScan, mode: str, remap=None) -> dict:
     """The rr.Points3D color kwarg for a scan under `mode` (see LIDAR_SIGNALS)."""
     n = scan.xyz.shape[0]
@@ -177,11 +192,20 @@ def colorize(scan: AssembledScan, mode: str, remap=None) -> dict:
     return {"colors": colormap.scalar_to_rgb(scan.intensity, vmin=0.0, vmax=1.0)}
 
 
-async def stream_lidar(sensor, mode="intensity", *, remap=None, visualize=True, taps=(), sink=None):
+async def stream_lidar(sensor, mode="intensity", *, remap=None, visualize=True, taps=(), sink=None,
+                       persist=False, point_radius=None, point_shading=None):
     """`sink`, if given, receives each AssembledScan to show instead of this logging it on the
-    sensor's entity (tempo_rerun.ego_frame logs it together with the actors it scanned)."""
+    sensor's entity (tempo_rerun.ego_frame logs it together with the actors it scanned).
+    `persist`: log each cloud in the world frame on ``conv.persisted_cloud_entity`` instead of in
+    the sensor's frame, so a view showing a time range of that entity (``build_blueprint``'s
+    ``persisted_clouds``) shows each scan where it was captured. (In the sensor's frame it would
+    ride along with the sensor: rerun places data shown over a time range by the latest transform.)
+    `point_radius`: the points' radius as rerun takes it (negative: screen-space UI points;
+    positive: meters). `point_shading`: "flat" or "gradient" (shaded like spheres). None for either:
+    rerun's default."""
+    radii = point_style(point_radius, point_shading)
     entity = sensor.entity_path
-    points_entity = f"{entity}/points"
+    points_entity = conv.persisted_cloud_entity(entity) if persist else f"{entity}/points"
     accumulator = ScanAccumulator()
     include_color = mode == "color"
     taps = tuple(taps)
@@ -195,7 +219,8 @@ async def stream_lidar(sensor, mode="intensity", *, remap=None, visualize=True, 
                     else:
                         set_sim_time(conv.SIM_TIME, scan.capture_time_s)
                         rr.log(entity, conv.transform_to_rerun(scan.capture_transform))
-                        rr.log(points_entity, rr.Points3D(scan.xyz, **colorize(scan, mode, remap)))
+                        xyz = conv.points_in_world(scan.xyz, scan.capture_transform) if persist else scan.xyz
+                        rr.log(points_entity, rr.Points3D(xyz, **colorize(scan, mode, remap), **radii))
                 for tap in taps:
                     tap(scan)
 

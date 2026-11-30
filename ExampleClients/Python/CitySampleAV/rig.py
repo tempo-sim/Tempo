@@ -23,7 +23,7 @@ from tempo_sim.unreal import FIntPoint, FVector2D
 import city_sample.reflected  # noqa: F401  (importing registers the generated classes)
 from city_sample.reflected.Engine import Actor
 from city_sample.reflected.TempoSensors import TempoCamera, TempoLidar, TempoSceneCaptureComponent2D
-from city_sample.reflected.enums import ETempoLensModel
+from city_sample.reflected.enums import ETempoLensModel, ETempoLidarSamplingStrategy
 from city_sample.reflected.structs import FLidarBeamCalibration, FTempoLensParameters
 
 import tempo_sim.tempo_world as tw
@@ -83,6 +83,10 @@ def apply_lidar(lidar: TempoLidar, cfg: LidarConfig) -> None:
     if cfg.range_noise_stddev_m > 0 or cfg.range_noise_stddev_fraction > 0:
         lidar.RangeNoiseStdDev = cfg.range_noise_stddev_m * CM_PER_M      # cm
         lidar.RangeNoiseStdDevFraction = cfg.range_noise_stddev_fraction  # of the range
+    if cfg.max_angle_of_incidence_deg is not None:
+        lidar.MaxAngleOfIncidence = cfg.max_angle_of_incidence_deg     # degrees
+    if cfg.sampling_strategy is not None:
+        lidar.SamplingStrategy = ETempoLidarSamplingStrategy(cfg.sampling_strategy)
     _apply_passthrough(lidar, cfg.unreal_properties)
 
 
