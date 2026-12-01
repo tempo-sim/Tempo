@@ -146,6 +146,9 @@ struct FVideoRequest
 {
 	TempoSensors::VideoRequest Request;
 	TResponseDelegate<TempoSensors::VideoFrame> ResponseContinuation;
+	// The encoder's generation when this request arrived (FTempoCameraVideoEncoder::OnRequest): an
+	// encoder failure ends only the requests whose generation is at most the failing open's.
+	uint64 EncoderGeneration = 0;
 };
 
 template <>

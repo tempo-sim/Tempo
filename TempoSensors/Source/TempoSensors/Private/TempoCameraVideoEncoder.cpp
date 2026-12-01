@@ -89,21 +89,35 @@ struct FTempoCameraVideoEncoder::FImpl
 	// MPSC packet queue: producer is the render thread, consumer is the game thread (SendMeasurements).
 	TQueue<FTempoEncodedVideoPacket, EQueueMode::Mpsc> PacketQueue;
 
-	// Why the encoder could not open, latched on the render thread and taken on the game thread
-	// (TakeError), which fails the pending video requests with it.
-	FCriticalSection ErrorMutex;
-	FString Error;
+	// The bitrate the open encoder was given: the request's, or DefaultBitrateKbps when it asked for 0.
+	uint32 AppliedBitrateKbps = 0;
 
-	// Set with Error, under ErrorMutex, and left set until Retry() (a new video request) clears both.
-	// While set, Configure does not reopen the encoder, so a failure is tried and logged once per
-	// request, not every render frame until the game thread has failed the pending requests.
+	// How many frames since the last open the backend refused with an error before any succeeded.
+	// The encoder is failed only after several, so one transient refusal does not end the streams.
+	int32 FirstFrameErrors = 0;
+
+	// Generations order video requests against encoder failures. Each request takes the next one
+	// (OnRequest, game thread). An open records the generation of the request its config came from
+	// (render thread), and a failure of that open carries it, so the game thread fails only requests
+	// that were already pending when the open began.
+	std::atomic<uint64> Generation{0};
+	uint64 OpenGeneration = 0;
+
+	// The failure not yet taken by the game thread (TakeError), latched on the render thread.
+	FCriticalSection ErrorMutex;
+	TOptional<FTempoCameraVideoEncoder::FError> PendingError;
+
+	// Set on a failure, under ErrorMutex. While set, Configure does not reopen the encoder, so a
+	// failing open is tried and logged once per request, not every render frame. A new request
+	// (OnRequest) clears it once the failure has been reported, and Rearm clears it for requests
+	// the failure did not belong to.
 	std::atomic<bool> bFailed{false};
 
-	void Fail(const FString& Message)
+	void Fail(FTempoCameraVideoEncoder::EErrorKind Kind, const FString& Message)
 	{
 		UE_LOG(LogTempoSensors, Error, TEXT("FTempoCameraVideoEncoder: %s"), *Message);
 		FScopeLock Lock(&ErrorMutex);
-		Error = Message;
+		PendingError = FTempoCameraVideoEncoder::FError{ Kind, Message, OpenGeneration };
 		bFailed = true;
 	}
 
@@ -133,6 +147,9 @@ struct FTempoCameraVideoEncoder::FImpl
 		FrameCount = 0;
 	}
 
+	// Opens the encoder for AppliedConfig. A real failure is reported with its reason (Fail) and
+	// returns false. A config with no size yet (the camera's target is not allocated) returns false
+	// without one, since a later frame may have a size.
 	bool ReopenEncoder()
 	{
 		if (Encoder.IsValid())
@@ -153,7 +170,7 @@ struct FTempoCameraVideoEncoder::FImpl
 
 		if (AppliedConfig.Codec != TempoSensors::VideoCodec::H264)
 		{
-			UE_LOG(LogTempoSensors, Error, TEXT("FTempoCameraVideoEncoder: only H264 is supported."));
+			Fail(FTempoCameraVideoEncoder::EErrorKind::UnsupportedCodec, TEXT("only the H.264 codec is supported."));
 			return false;
 		}
 
@@ -163,13 +180,15 @@ struct FTempoCameraVideoEncoder::FImpl
 		}
 		if (!Device.IsValid())
 		{
-			UE_LOG(LogTempoSensors, Error, TEXT("FTempoCameraVideoEncoder: no AVCodecs hardware device available."));
+			Fail(FTempoCameraVideoEncoder::EErrorKind::NoEncoder,
+				TEXT("no AVCodecs hardware device is available, so this machine cannot encode H.264."));
 			return false;
 		}
 
-		const uint32 Bitrate = AppliedConfig.BitrateKbps > 0
-			? AppliedConfig.BitrateKbps * 1000
-			: DefaultBitrateKbps(AppliedConfig.Width, AppliedConfig.Height, AppliedConfig.TargetFramerate) * 1000;
+		AppliedBitrateKbps = AppliedConfig.BitrateKbps > 0
+			? AppliedConfig.BitrateKbps
+			: DefaultBitrateKbps(AppliedConfig.Width, AppliedConfig.Height, AppliedConfig.TargetFramerate);
+		const uint32 Bitrate = AppliedBitrateKbps * 1000;
 
 		FVideoEncoderConfigH264 Config(EAVPreset::Default);
 		Config.Width = AppliedConfig.Width;
@@ -193,11 +212,14 @@ struct FTempoCameraVideoEncoder::FImpl
 		Encoder = FVideoEncoder::Create<FVideoResourceRHI>(Device.ToSharedRef(), Config);
 		if (!Encoder.IsValid())
 		{
-			UE_LOG(LogTempoSensors, Error, TEXT("FTempoCameraVideoEncoder: failed to create H264 encoder. Is a vendor codec plugin (NVCodecs/VTCodecs/AMF/WMF) enabled and supported on this device?"));
+			Fail(FTempoCameraVideoEncoder::EErrorKind::NoEncoder,
+				TEXT("no H.264 encoder could be created: no vendor codec plugin (NVCodecs/VTCodecs/AMF/WMF) "
+					 "is enabled and supported on this device."));
 			return false;
 		}
 
 		FrameCount = 0;
+		FirstFrameErrors = 0;
 		return true;
 	}
 };
@@ -228,7 +250,7 @@ void FTempoCameraVideoEncoder::Close()
 	}
 }
 
-bool FTempoCameraVideoEncoder::Configure(const FConfig& NewConfig)
+bool FTempoCameraVideoEncoder::Configure(const FConfig& NewConfig, uint64 RequestGeneration)
 {
 	if (!Impl.IsValid() || Impl->bFailed)
 	{
@@ -254,39 +276,54 @@ bool FTempoCameraVideoEncoder::Configure(const FConfig& NewConfig)
 
 	Impl->AppliedConfig = NewConfig;
 	Impl->bConfigured = true;
-	if (!Impl->ReopenEncoder())
-	{
-		Impl->Fail(TEXT("could not open the H.264 encoder (see the log above)."));
-		return false;
-	}
-	return true;
+	// A failure of this open, here or on its first frames, belongs to the requests up to this one.
+	Impl->OpenGeneration = RequestGeneration;
+	return Impl->ReopenEncoder();
 }
 
-void FTempoCameraVideoEncoder::Retry()
+uint64 FTempoCameraVideoEncoder::OnRequest()
 {
-	if (Impl.IsValid())
+	if (!Impl.IsValid())
 	{
-		// Clear the reason with the latch, so a failure taken before this request cannot fail it.
-		FScopeLock Lock(&Impl->ErrorMutex);
-		Impl->Error.Reset();
+		return 0;
+	}
+	const uint64 RequestGeneration = ++Impl->Generation;
+	FScopeLock Lock(&Impl->ErrorMutex);
+	// A failure still waiting to be reported belongs to the requests before this one: leave it, and
+	// leave the encoder closed, so the failing open is not tried again before its requests are failed.
+	if (!Impl->PendingError.IsSet())
+	{
 		Impl->bFailed = false;
 	}
+	return RequestGeneration;
 }
 
-bool FTempoCameraVideoEncoder::TakeError(FString& OutError)
+bool FTempoCameraVideoEncoder::TakeError(FError& OutError)
 {
 	if (!Impl.IsValid())
 	{
 		return false;
 	}
 	FScopeLock Lock(&Impl->ErrorMutex);
-	if (Impl->Error.IsEmpty())
+	if (!Impl->PendingError.IsSet())
 	{
 		return false;
 	}
-	OutError = MoveTemp(Impl->Error);
-	Impl->Error.Reset();
+	OutError = MoveTemp(Impl->PendingError.GetValue());
+	Impl->PendingError.Reset();
 	return true;
+}
+
+void FTempoCameraVideoEncoder::Rearm()
+{
+	if (Impl.IsValid())
+	{
+		FScopeLock Lock(&Impl->ErrorMutex);
+		if (!Impl->PendingError.IsSet())
+		{
+			Impl->bFailed = false;
+		}
+	}
 }
 
 void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTarget2D* RenderTarget, double CaptureTime, int32 SequenceId)
@@ -476,13 +513,19 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	const FAVResult SendResult = Impl->Encoder->SendFrame(InputResource, Timestamp, bForceKeyframe);
 	if (SendResult.IsNotSuccess())
 	{
-		if (Impl->FrameCount == 0)
+		// Backends may initialise on their first frame (NVENC's nvEncInitializeEncoder runs inside
+		// SendFrame), so an encoder that has produced nothing since it opened and keeps refusing
+		// frames with an error never opened. Fail it after a few such frames rather than retrying the
+		// same initialisation every frame. Only errors count: a pending or warning result (AMF asks for
+		// more input while its pipeline fills) is how a working backend starts.
+		constexpr int32 MaxFirstFrameErrors = 3;
+		if (Impl->FrameCount == 0 && (SendResult.IsError() || SendResult.IsFatal())
+			&& ++Impl->FirstFrameErrors >= MaxFirstFrameErrors)
 		{
-			// The backend initialises on its first frame (NVENC's nvEncInitializeEncoder runs inside
-			// SendFrame), so a first frame that fails means the encoder never opened. Close it and
-			// report it rather than retrying the same initialisation every frame.
-			Impl->Fail(FString::Printf(TEXT("the H.264 encoder did not initialise (%u kbps, %ux%u): %s"),
-				Impl->AppliedConfig.BitrateKbps, Impl->AppliedConfig.Width, Impl->AppliedConfig.Height, *SendResult.Message));
+			Impl->Fail(FTempoCameraVideoEncoder::EErrorKind::InitFailed,
+				FString::Printf(TEXT("the H.264 encoder did not initialise (%ux%u at %u fps, %u kbps): %s"),
+					Impl->AppliedConfig.Width, Impl->AppliedConfig.Height, Impl->AppliedConfig.TargetFramerate,
+					Impl->AppliedBitrateKbps, *SendResult.Message));
 			Impl->CloseEncoder();
 			return;
 		}
