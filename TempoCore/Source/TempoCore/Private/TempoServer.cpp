@@ -16,6 +16,15 @@
 #include "Misc/Parse.h"
 
 #include "grpcpp/impl/service_type.h"
+// Here rather than in TempoServer.h: on Windows it brings in the Winsock headers, which nothing else
+// that includes TempoServer.h needs.
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#endif
+#include <grpcpp/alarm.h>
+#if PLATFORM_WINDOWS
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 #if PLATFORM_WINDOWS
 // gRPC transitively includes <windows.h>, which leaks wingdi.h's GetObject macro
 // (GetObjectA/W). In TempoCore's unity TU, the next .cpp file's transitive include
@@ -276,16 +285,28 @@ void FTempoServer::Initialize()
 	// Handles the streaming requests' write and finish events. A manager it is handed an event for is alive: the
 	// game thread releases a streaming request only on an event it handed over, or after this thread has ended.
 	StreamCompletionQueue = MakeUnique<grpc::CompletionQueue>();
-	StreamThread = MakeUnique<FThread>(TEXT("TempoServerStreams"), [this, Queue = StreamCompletionQueue.Get()]()
+	StreamWakeAlarm = MakeUnique<grpc::Alarm>();
+	StreamThread = MakeUnique<FThread>(TEXT("TempoServerStreams"), [this, Queue = StreamCompletionQueue.Get(), WakeQueue = CompletionQueue.Get(), WakeAlarm = StreamWakeAlarm.Get()]()
 	{
 		void* Tag;
 		bool bOk;
 		while (Queue->Next(&Tag, &bOk))
 		{
 			FRequestManager* RequestManager = static_cast<FRequestManager*>(Tag);
-			if (!RequestManager->HandleStreamEvent(bOk))
+			// Read first: once the event is handed over, the game thread may release the manager.
+			const int32 RequestTag = RequestManager->GetTag();
+			if (RequestManager->HandleStreamEvent(bOk))
 			{
-				StreamEvents.Enqueue(TPair<int32, bool>(RequestManager->GetTag(), bOk));
+				// Its client took the write, so it is waited on again (see MarkStalledWrites).
+				FScopeLock Lock(&StalledTagsMutex);
+				StalledTags.Remove(RequestTag);
+				continue;
+			}
+			StreamEvents.Enqueue(TPair<int32, bool>(RequestTag, bOk));
+			if (!bStreamWakePending.exchange(true))
+			{
+				// A zero timespan: it goes off at once, and AsyncNext returns its event.
+				WakeAlarm->Set(WakeQueue, gpr_timespec{0, 0, GPR_TIMESPAN}, &StreamWakeTag);
 			}
 		}
 	}, 0, TPri_AboveNormal);
@@ -333,18 +354,24 @@ void FTempoServer::Deinitialize()
 	bool bOk;
 	while (CompletionQueue->Next(reinterpret_cast<void**>(&Tag), &bOk))
 	{
-		if (!bOk)
+		if (!bOk && Tag != &StreamWakeTag)
 		{
 			// gRPC gives us one event per tag with bOk=false to clean up.
 			RequestManagers.Remove(*Tag);
 		}
 	}
+	// Its event, if it was set, was taken above.
+	StreamWakeAlarm.Reset();
+	bStreamWakePending = false;
 
 	Services.Empty();
 	RequestManagers.Empty();
 	HeldRequestTags.Reset();
 	DeferredEvents.Reset();
-	StalledTags.Reset();
+	{
+		FScopeLock Lock(&StalledTagsMutex);
+		StalledTags.Reset();
+	}
 
 	if (!BoundSocketPath.IsEmpty())
 	{
@@ -435,7 +462,10 @@ void FTempoServer::TickInternal()
 		case grpc::CompletionQueue::GOT_EVENT:
 			{
 				// Handle the event and then wait for another.
-				HandleEventForTag(*Tag, bOk);
+				if (!HandleStreamWake(Tag))
+				{
+					HandleEventForTag(*Tag, bOk);
+				}
 				break;
 			}
 		case grpc::CompletionQueue::SHUTDOWN:
@@ -496,14 +526,18 @@ bool FTempoServer::PumpEvents(TFunctionRef<bool()> ShouldStop, double TimeoutSec
 		int32* Tag;
 		bool bOk;
 		bool bPollDue = false;
-		// AsyncNext returns as soon as an event arrives, so the interval adds no latency to a request.
+		// AsyncNext returns as soon as an event arrives, a stream's handed over by the stream thread included
+		// (StreamWakeAlarm), so the interval adds no latency to a request.
 		const grpc::CompletionQueue::NextStatus Status = CompletionQueue->AsyncNext(reinterpret_cast<void**>(&Tag), &bOk, PollInterval);
 		HandleStreamEvents();
 		switch (Status)
 		{
 		case grpc::CompletionQueue::GOT_EVENT:
 			{
-				HandleEventForTag(*Tag, bOk);
+				if (!HandleStreamWake(Tag))
+				{
+					HandleEventForTag(*Tag, bOk);
+				}
 				break;
 			}
 		case grpc::CompletionQueue::SHUTDOWN:
@@ -538,6 +572,7 @@ bool FTempoServer::PumpEvents(TFunctionRef<bool()> ShouldStop, double TimeoutSec
 
 bool FTempoServer::HasUnflushedWork() const
 {
+	FScopeLock Lock(&StalledTagsMutex);
 	for (const auto& Elem : RequestManagers)
 	{
 		if (Elem.Value->HasUnflushedWork() && !StalledTags.Contains(Elem.Key))
@@ -555,6 +590,7 @@ double FTempoServer::GetWriteStallTimeoutSeconds()
 
 void FTempoServer::MarkStalledWrites()
 {
+	FScopeLock Lock(&StalledTagsMutex);
 	for (const auto& Elem : RequestManagers)
 	{
 		if (Elem.Value->HasUnflushedWork() && !StalledTags.Contains(Elem.Key))
@@ -599,6 +635,10 @@ void FTempoServer::FinishWrites()
 		{
 		case grpc::CompletionQueue::GOT_EVENT:
 			{
+				if (HandleStreamWake(Tag))
+				{
+					break;
+				}
 				// A request with unflushed work has exactly one operation outstanding, a write or a finish,
 				// so its event is that completion. Every other event is left for the next pump.
 				const TSharedPtr<FRequestManager>* RequestManager = RequestManagers.Find(*Tag);
@@ -646,10 +686,27 @@ void FTempoServer::HandleStreamEvents()
 	}
 }
 
+bool FTempoServer::HandleStreamWake(const int32* Tag)
+{
+	if (Tag != &StreamWakeTag)
+	{
+		return false;
+	}
+	// Its event is out of the queue, so the stream thread may set the alarm again. An event the stream thread
+	// handed over without setting it, because it was still pending, is handled below: this exchange reads
+	// what the stream thread's wrote after handing that event over.
+	bStreamWakePending.exchange(false);
+	HandleStreamEvents();
+	return true;
+}
+
 void FTempoServer::HandleEventForTag(int32 Tag, bool bOk)
 {
 	// Its write completed (or failed): it is waited on like any other request from here on.
-	StalledTags.Remove(Tag);
+	{
+		FScopeLock Lock(&StalledTagsMutex);
+		StalledTags.Remove(Tag);
+	}
 
 	// A reference of its own, not a pointer into RequestManagers: the REQUESTED case adds to the map before it
 	// handles the request, and an add can reallocate the map's storage, which left the call after it reading

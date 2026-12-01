@@ -37,6 +37,7 @@ using TResponseDelegate = TDelegate<void(const ResponseType&, grpc::Status)>;
 namespace grpc
 {
 	static const Status Status_OK;
+	class Alarm;
 }
 
 template <class AsyncServiceType, class RequestType, class ResponseType, template <class> class ResponderType, class UserObjectType, bool Const>
@@ -353,7 +354,8 @@ public:
 	virtual bool HasUnflushedWork() const override
 	{
 		FScopeLock Lock(&Base::Gate->Mutex);
-		// Either a write/finish is in flight, or we have responses queued behind the in-flight write.
+		// Either a write/finish is in flight, or we have responses queued behind the in-flight write, or the
+		// game thread has yet to ask the handler for more (RESPONDING with bHandedOff).
 		return Base::State == FRequestManager::EState::RESPONDING
 			|| Base::State == FRequestManager::EState::FINISHING
 			|| !ResponseQueue.IsEmpty();
@@ -368,19 +370,25 @@ public:
 			// First invocation for this request. Bind the delegate and run the user handler.
 			// The delegate writes immediately if no write is in flight; otherwise it enqueues
 			// for the next write-completion event to drain.
-			// A sensor's decode task runs this from a worker thread while the game thread handles this
-			// stream's write completions below (see UTempoSensorServiceSubsystem::OnBetweenFramesPoll).
+			// A sensor's decode task runs this from a worker thread while the stream thread handles this
+			// stream's write completions (see UTempoSensorServiceSubsystem::OnBetweenFramesPoll).
 			Base::BindResponseDelegate();
 			Base::State = FRequestManager::EState::HANDLING;
 			Base::Handler->HandleRequest(Base::Request, Base::ResponseDelegate);
 			return;
 		}
 
-		// A write just completed. If more responses are queued, write the next one.
-		// Otherwise ask the user handler for more.
+		// The stream thread handed over a write completion (see HandleStreamEvent). A response written since
+		// is in flight, and the stream thread handles its completion. Otherwise, if more responses are
+		// queued, write the next one, or else ask the user handler for more.
 		bool bResponded;
 		{
 			FScopeLock Lock(&Base::Gate->Mutex);
+			bHandedOff = false;
+			if (bWriting)
+			{
+				return;
+			}
 			TPair<ResponseType, grpc::Status> ResponseItem;
 			bResponded = ResponseQueue.Dequeue(ResponseItem);
 			if (bResponded)
@@ -409,13 +417,30 @@ public:
 	virtual bool HandleStreamEvent(bool bOk) override
 	{
 		FScopeLock Lock(&Base::Gate->Mutex);
-		TPair<ResponseType, grpc::Status> ResponseItem;
-		if (!bOk || Base::Gate->bClosed || Base::State != FRequestManager::EState::RESPONDING || !ResponseQueue.Dequeue(ResponseItem))
+		if (!bOk || Base::Gate->bClosed || Base::State != FRequestManager::EState::RESPONDING)
 		{
+			// A failed write, or the finish: the game thread releases the request. bWriting stays set, so
+			// nothing more is written to it.
 			return false;
 		}
-		Respond(ResponseItem.Key, ResponseItem.Value);
-		return true;
+		bWriting = false;
+		// While the game thread holds a write completion of this stream, only it finishes the stream, so that
+		// completion never finds the stream finishing.
+		const TPair<ResponseType, grpc::Status>* Next = ResponseQueue.Peek();
+		if (Next && (!bHandedOff || Next->Value.ok()))
+		{
+			TPair<ResponseType, grpc::Status> ResponseItem;
+			ResponseQueue.Dequeue(ResponseItem);
+			Respond(ResponseItem.Key, ResponseItem.Value);
+			return true;
+		}
+		if (bHandedOff)
+		{
+			// The game thread asks the handler for more when it handles the completion it already holds.
+			return true;
+		}
+		bHandedOff = true;
+		return false;
 	}
 
 protected:
@@ -426,7 +451,11 @@ protected:
 
 	virtual void OnResponse(const ResponseType& Response, grpc::Status Result) override
 	{
-		if (Base::State == FRequestManager::EState::HANDLING)
+		// Written at once when nothing is in flight or queued: while the handler is being asked, or once the
+		// stream thread has handed the last write's completion to the game thread, which may be running a step
+		// and not get to it for a while. A finish waits for the game thread there (see HandleStreamEvent).
+		if (Base::State == FRequestManager::EState::HANDLING
+			|| (bHandedOff && !bWriting && Result.ok() && ResponseQueue.IsEmpty()))
 		{
 			Respond(Response, Result);
 		}
@@ -439,6 +468,7 @@ protected:
 	// With the gate's lock held.
 	void Respond(const ResponseType& Response, grpc::Status Result)
 	{
+		bWriting = true;
 		if (!Result.ok())
 		{
 			// Consider non-OK result to mean there are no more responses available.
@@ -452,6 +482,14 @@ protected:
 
 	// Under the gate's lock.
 	TQueue<TPair<ResponseType, grpc::Status>> ResponseQueue;
+
+	// Under the gate's lock. Whether a write or finish is in flight.
+	bool bWriting = false;
+
+	// Under the gate's lock. Whether the game thread holds a write completion of this stream that the stream
+	// thread handed over with no response queued, to ask the handler for more. Until it handles it, the stream
+	// is RESPONDING whether or not a write is in flight.
+	bool bHandedOff = false;
 };
 
 /**
@@ -608,9 +646,21 @@ protected:
 	TQueue<TPair<int32, bool>, EQueueMode::Mpsc> StreamEvents;
 	void HandleStreamEvents();
 
+	// Wakes a game thread waiting on CompletionQueue when the stream thread hands it an event: set to go off at
+	// once, with StreamWakeTag as its tag. bStreamWakePending is set while it is set or its event is still in
+	// the queue, and only the game thread clears it, once it has taken that event, so the alarm is never set
+	// twice at once. The stream thread ends before CompletionQueue shuts down, so it never sets it after.
+	TUniquePtr<grpc::Alarm> StreamWakeAlarm;
+	std::atomic<bool> bStreamWakePending{false};
+	int32 StreamWakeTag = INDEX_NONE;
+	// Whether Tag is StreamWakeAlarm's, which this then handles.
+	bool HandleStreamWake(const int32* Tag);
+
 	// Requests whose write or finish outlasted Tempo.WriteStallTimeoutMs, which HasUnflushedWork ignores
-	// until their next event.
+	// until their next event. Under StalledTagsMutex: the stream thread clears a stream's for a write
+	// completion it handles itself, which the game thread never sees.
 	TSet<int32> StalledTags;
+	mutable FCriticalSection StalledTagsMutex;
 	static double GetWriteStallTimeoutSeconds();
 	void MarkStalledWrites();
 
