@@ -49,8 +49,10 @@ public:
 	};
 
 	// Open or reconfigure the encoder. Cheap when NewConfig matches the currently-applied config.
-	// Returns false if no compatible encoder backend is available on this device.
-	bool Configure(const FConfig& NewConfig);
+	// Returns false if it is not open: it could not open, or it failed and has not been rearmed.
+	// RequestGeneration is the generation (from OnRequest) of the request NewConfig came from: an
+	// open that fails reports that generation, so only requests up to it are failed.
+	bool Configure(const FConfig& NewConfig, uint64 RequestGeneration);
 
 	bool IsOpen() const;
 
@@ -63,6 +65,39 @@ public:
 
 	// Game-thread drain. Moves all completed packets out of the internal queue.
 	void DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets);
+
+	// Why the encoder could not open or initialise.
+	enum class EErrorKind : uint8
+	{
+		// The request asked for a codec this encoder does not implement.
+		UnsupportedCodec,
+		// This device has no hardware encoder, or no codec plugin could create one.
+		NoEncoder,
+		// The encoder was created but did not initialise on its first frames.
+		InitFailed,
+	};
+
+	struct FError
+	{
+		EErrorKind Kind = EErrorKind::InitFailed;
+		FString Message;
+		// The generation of the request whose config the failing open was made from. A request with
+		// a later generation arrived after that open began, so the failure is not its own.
+		uint64 Generation = 0;
+	};
+
+	// Game thread, on each new video request; returns the request's generation. A failure already
+	// reported (taken) is cleared, so the new request gets an attempt of its own; one not yet
+	// reported is left for the requests it belongs to, and is not retried in the meantime.
+	uint64 OnRequest();
+
+	// Game thread. True, once per failure, with the failure not yet taken. The caller fails its
+	// pending requests whose generation is at most the error's, and calls Rearm() if any remain.
+	bool TakeError(FError& OutError);
+
+	// Game thread. After a failure Configure does not reopen the encoder until a new request
+	// arrives; Rearm lets it reopen for pending requests the failure did not belong to.
+	void Rearm();
 
 private:
 	// pImpl. Keeps AVCodecs types (FVideoEncoder, FVideoResourceRHI, FAVDevice, packet queue,

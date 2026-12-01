@@ -179,7 +179,11 @@ want raw pixels keep the existing `ColorImage` path. Encoding goes through Unrea
 camera, with `RepeatSPSPPS` so SPS/PPS prepend every IDR.
 
 The encoder is created lazily on first request and reopens automatically when resolution or any
-per-request parameter changes. Multiple subscribers to the same camera share one encoder — every
+per-request parameter changes. If it cannot open or initialise, the streams pending when it tried
+end with a status naming why: `UNIMPLEMENTED` for a codec other than H.264, `FAILED_PRECONDITION`
+when the machine has no hardware encoder, and `UNAVAILABLE` when the encoder did not initialise
+with the request's settings. A stream that arrived after that attempt gets an attempt of its own,
+and the next request tries again. Multiple subscribers to the same camera share one encoder — every
 subscriber receives the same encoded bytes — so adding clients is cheap, but they all share the
 same bitrate / keyframe interval / profile (last writer wins on reconfigure).
 

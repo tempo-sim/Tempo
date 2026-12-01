@@ -1020,6 +1020,54 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 	// Runs on the game thread, as does RequestMeasurement (the only writer of these), so the reads
 	// of VideoEncoder and PendingVideoRequests here need no lock — only the render thread's
 	// OnRenderCompleted does (it takes VideoStateMutex to snapshot them).
+	// An encoder that could not open ends the streams it failed, with the reason, so a client sees an
+	// error instead of a stream that never yields a frame. Those are the requests already pending
+	// when the failing open began; a request that arrived after it gets an attempt of its own.
+	FTempoCameraVideoEncoder::FError VideoError;
+	if (VideoEncoder.IsValid() && VideoEncoder->TakeError(VideoError) && !PendingVideoRequests.IsEmpty())
+	{
+		grpc::StatusCode Code = grpc::StatusCode::UNAVAILABLE;
+		switch (VideoError.Kind)
+		{
+		case FTempoCameraVideoEncoder::EErrorKind::UnsupportedCodec:
+			// The request will always fail: a client that retries on UNAVAILABLE would loop.
+			Code = grpc::StatusCode::UNIMPLEMENTED;
+			break;
+		case FTempoCameraVideoEncoder::EErrorKind::NoEncoder:
+			// This machine cannot encode at all, whatever the request.
+			Code = grpc::StatusCode::FAILED_PRECONDITION;
+			break;
+		case FTempoCameraVideoEncoder::EErrorKind::InitFailed:
+			// The encoder may initialise later (a hardware session freed), or with other settings.
+			break;
+		}
+		const grpc::Status Status(Code, TCHAR_TO_UTF8(*VideoError.Message));
+		TArray<FVideoRequest> Failed;
+		{
+			FScopeLock VideoStateLock(&VideoStateMutex);
+			for (int32 I = PendingVideoRequests.Num() - 1; I >= 0; --I)
+			{
+				if (PendingVideoRequests[I].EncoderGeneration <= VideoError.Generation)
+				{
+					Failed.Insert(MoveTemp(PendingVideoRequests[I]), 0);
+					PendingVideoRequests.RemoveAt(I);
+				}
+			}
+		}
+		// Packets the encoder made before the failure belong to its old settings: a later stream's
+		// first frame must not be one of them.
+		TArray<FTempoEncodedVideoPacket> Stale;
+		VideoEncoder->DrainPackets(Stale);
+		if (!PendingVideoRequests.IsEmpty())
+		{
+			VideoEncoder->Rearm();
+		}
+		for (const FVideoRequest& Req : Failed)
+		{
+			Req.ResponseContinuation.ExecuteIfBound(TempoSensors::VideoFrame(), Status);
+		}
+	}
+
 	if (VideoEncoder.IsValid() && !PendingVideoRequests.IsEmpty())
 	{
 		TArray<FTempoEncodedVideoPacket> Packets;
@@ -1152,11 +1200,14 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request,
 	// SizeXY until SharedFinalTextureTarget exists.
 	{
 		FScopeLock VideoStateLock(&VideoStateMutex);
-		PendingVideoRequests.Add({ Request, ResponseContinuation });
 		if (!VideoEncoder.IsValid())
 		{
 			VideoEncoder = MakePimpl<FTempoCameraVideoEncoder>();
 		}
+		// Its generation is taken under the lock that publishes it, so the render thread sees each
+		// pending request with its generation. A new request may try an encoder that failed to open
+		// again: once, not every frame.
+		PendingVideoRequests.Add({ Request, ResponseContinuation, VideoEncoder->OnRequest() });
 	}
 	bVideoEncoderConfigured = false;
 }
@@ -1221,6 +1272,7 @@ void UTempoCamera::OnRenderCompleted()
 	// hold the lock across Configure()/encode.
 	FTempoCameraVideoEncoder* EncoderPtr = nullptr;
 	TempoSensors::VideoRequest LatestRequest;
+	uint64 LatestGeneration = 0;
 	{
 		FScopeLock VideoStateLock(&VideoStateMutex);
 		if (!VideoEncoder.IsValid() || PendingVideoRequests.IsEmpty())
@@ -1229,6 +1281,7 @@ void UTempoCamera::OnRenderCompleted()
 		}
 		EncoderPtr = VideoEncoder.Get();
 		LatestRequest = PendingVideoRequests.Last().Request;
+		LatestGeneration = PendingVideoRequests.Last().EncoderGeneration;
 	}
 
 	// (Re)configure the encoder. Latest pending request wins — gives a streaming client a way to
@@ -1242,7 +1295,7 @@ void UTempoCamera::OnRenderCompleted()
 	Config.BitrateKbps = LatestRequest.bitrate_kbps();
 	Config.KeyframeInterval = LatestRequest.keyframe_interval();
 	Config.H264Profile = LatestRequest.profile();
-	if (!EncoderPtr->Configure(Config))
+	if (!EncoderPtr->Configure(Config, LatestGeneration))
 	{
 		return;
 	}
