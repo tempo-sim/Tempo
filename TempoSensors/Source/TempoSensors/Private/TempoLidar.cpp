@@ -1230,6 +1230,7 @@ TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FText
 		: static_cast<const TLidarSharedTextureRead<FLidarPixel>&>(Read).bLabelsRendered;
 	if (bLabelsRendered)
 	{
+		bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(PendingRequests);
 		return MoveTemp(PendingRequests);
 	}
 	// A read captured without its custom depth pass has all-zero labels. A request that wants labels
@@ -1579,6 +1580,13 @@ void UTempoLidar::RenderCapture()
 		FScopeLock RequestsLock(&RequestsMutex);
 		bRequestedSinceCapture = !PendingRequests.IsEmpty();
 		bLabelsPending = AnyRequestsLabels(PendingRequests);
+		// The debounce also counts from the last response with labels: a streaming client asks again
+		// only after it, and its first request may have arrived long before.
+		if (bLabelRequestAnsweredSinceCapture)
+		{
+			LastLabelRequestFrame = GFrameCounter;
+			bLabelRequestAnsweredSinceCapture = false;
+		}
 	}
 
 	// Like the camera, the lidar renders its tiles via RenderTiles' own FSceneRenderer and never

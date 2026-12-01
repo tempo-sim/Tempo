@@ -683,10 +683,14 @@ protected:
 	// See GetOrCreateCustomDepthSkipExtension. Released on unregister.
 	TSharedPtr<FTempoCustomDepthSkipViewExtension, ESPMode::ThreadSafe> CustomDepthSkipExtension;
 
-	// The last frame a request without exclude_labels was seen. Labels stay on while such a request
-	// is pending and for LabelOffDebounceFrames after it arrived, the same allowance as color for a
-	// streaming client's gap between a response and its next request.
+	// The last frame a request without exclude_labels arrived or was answered. Labels stay on while
+	// such a request is pending and for LabelOffDebounceFrames after, the same allowance as color for
+	// a streaming client's gap between a response and its next request. Game thread only.
 	uint64 LastLabelRequestFrame = 0;
+	// Whether a request without exclude_labels was answered since the last capture. Set wherever a
+	// read is handed its requests (possibly off the game thread), under RequestsMutex; the next
+	// capture moves it into LastLabelRequestFrame.
+	bool bLabelRequestAnsweredSinceCapture = false;
 	static constexpr int32 LabelOffDebounceFrames = 30;
 
 	// Staging ring for the participating media results, sized like the atlas. Allocated only while
