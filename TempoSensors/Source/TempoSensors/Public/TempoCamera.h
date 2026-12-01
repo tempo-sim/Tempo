@@ -384,6 +384,12 @@ public:
 	// Releases the motion vector rewarp extension once Super has deactivated the tiles.
 	virtual void OnUnregister() override;
 
+	virtual void BeginPlay() override;
+
+	// Stops the readback watcher's launches and waits for the decodes launched off the game thread,
+	// before the world that owns this camera is cleaned up.
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	// USceneCaptureComponent::AddReferencedObjects only walks the inherited ViewStates indirect
 	// array; our per-tile FSceneViewStateReference members aren't in that array, so the MIDPool
 	// each view state holds (UMaterialInstanceDynamic instances created on demand by
@@ -404,8 +410,9 @@ protected:
 		TArray<FColorImageRequest> ColorRequests, TArray<FLabelImageRequest> LabelRequests,
 		TArray<FDepthImageRequest> DepthRequests, TArray<FBoundingBoxesRequest> BoundingBoxRequests, double TransmissionTime);
 
-	// Render thread, after a read completed: launch its decode now, with the requests waiting for it,
-	// instead of at the game thread's next poll (which is the next step's end while a client steps).
+	// Render thread, or the readback watcher's thread right after it read one of this camera's
+	// reads: launch the decode of the head read now, with the requests waiting for it, instead of at
+	// the game thread's next poll (which is the next step's end while a client steps).
 	void LaunchDecodeForCompletedRead_RenderThread();
 	virtual void WaitForDecodes() override;
 
@@ -598,8 +605,18 @@ protected:
 	// The world time at the game thread's latest send. A decode the render thread launches before the
 	// next one is stamped with it, or with its read's capture time if that is later.
 	double LastSendTimeSeconds = 0.0;
-	// Decodes launched from the render thread, waited on by the game thread at the frame's send.
+	// Decodes launched from the render thread or the readback watcher, waited on by the game thread at
+	// the frame's send.
 	TArray<TFuture<void>> RenderThreadDecodes;
+	// The camera's liveness for the readback watcher: each read holds it weakly and the watcher launches
+	// the decode through it. BeginPlay sets Camera and EndPlay clears it under the lock, so a launch in
+	// progress finishes before EndPlay waits for the decodes, and none starts after it.
+	struct FLaunchHandle
+	{
+		FCriticalSection Lock;
+		UTempoCamera* Camera = nullptr;
+	};
+	TSharedRef<FLaunchHandle> LaunchHandle = MakeShared<FLaunchHandle>();
 	// Decodes of this camera in flight, from either thread: a stream's responses stay in capture
 	// order because the next decode is launched only when this is zero.
 	TSharedRef<std::atomic<int32>> DecodesInFlight = MakeShared<std::atomic<int32>>(0);
