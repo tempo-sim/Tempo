@@ -17,12 +17,16 @@
 
 #include "grpcpp/impl/service_type.h"
 // Here rather than in TempoServer.h: on Windows it brings in the Winsock headers, which nothing else
-// that includes TempoServer.h needs.
+// that includes TempoServer.h needs. It also brings in grpc/event_engine/slice.h, which converts an int
+// to bool (C4800, an error in Unreal's Windows builds).
 #if PLATFORM_WINDOWS
 #include "Windows/AllowWindowsPlatformTypes.h"
+#pragma warning(push)
+#pragma warning(disable: 4800)
 #endif
 #include <grpcpp/alarm.h>
 #if PLATFORM_WINDOWS
+#pragma warning(pop)
 #include "Windows/HideWindowsPlatformTypes.h"
 #endif
 #if PLATFORM_WINDOWS
