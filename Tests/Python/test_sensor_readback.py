@@ -898,7 +898,8 @@ def test_a_stream_read_across_paused_frames_drops_no_capture(camera_rig, fixed_s
 # ------------------------------------------------------------------------------------------------
 
 # Engine frames a camera goes on rendering labels after its last label or bounding box request, and
-# depth after its last depth request. Stepping past it puts the camera in its color-only state.
+# depth after its last depth request. Stepping past it puts the camera in its color-only state. A lidar
+# goes on rendering labels as long after its last request without exclude_labels.
 DEBOUNCE_FRAMES = 30
 
 SETTLE_STEPS = int(os.environ.get("TEMPO_TEST_SETTLE_STEPS", str(DEBOUNCE_FRAMES + 10)))
@@ -1385,6 +1386,145 @@ def test_color_is_the_same_with_and_without_a_label_stream(camera_rig, labeled_s
         f"color changed when a label stream was opened: frames differ by {across_mean:.2f} levels on "
         f"average with {across_fraction:.2%} of bytes off by more than 16, against {noise_mean:.2f} and "
         f"{noise_fraction:.2%} between color-only frames of the same static scene"
+    )
+
+
+async def _collect_segments(stream, into):
+    """Append what a delivery and label check needs of each segment `stream` delivers to `into`."""
+    async for segment in stream:
+        into.append({
+            "header": segment.header,
+            "scan_count": segment.scan_count,
+            "distances": segment.distances_m,
+            "labels": segment.labels,
+        })
+
+
+def _first_sweep(segments):
+    """The first sweep a lidar stream delivered, once all its segments or a later sweep's have
+    arrived, or None."""
+    sweeps = _sweeps(segments)
+    if not sweeps:
+        return None
+    sweep = sweeps[0][1]
+    return sweep if len(sweep) >= sweep[0]["scan_count"] or len(sweeps) > 1 else None
+
+
+def _labeled_returns(sweep):
+    """(returns, returns with a label) over a lidar sweep's segments."""
+    returns = labeled = 0
+    for segment in sweep:
+        distances = struct.unpack(f"<{len(segment['distances']) // 4}f", segment["distances"])
+        labels = struct.unpack(f"<{len(segment['labels']) // 4}I", segment["labels"])
+        for index, distance in enumerate(distances):
+            if distance > 0:
+                returns += 1
+                labeled += index < len(labels) and labels[index] != 0
+    return returns, labeled
+
+
+def test_a_lidar_label_stream_opened_late_gets_labels(lidar_rig, labeled_scene, fixed_step):
+    """A lidar stream that wants labels, opened on a lidar that has only been asked for sweeps without
+    them for a while, must get labels in its first sweep.
+
+    A lidar whose every request sets exclude_labels skips the pass its labels come from. A request
+    for labels turns it back on, but the captures already taken were rendered without it, and a lidar
+    that answered the request from one of those would send a sweep of all-zero labels."""
+    if not labeled_scene:
+        pytest.skip("The level has no static meshes to label, so there was no label to look for.")
+    owner, sensor = lidar_rig
+
+    async def run():
+        unlabeled_stream = ts.stream_lidar_scans(owner=owner, sensor=sensor, exclude_labels=True).__aiter__()
+        unlabeled = []
+        labeled = []
+        unlabeled_reader = asyncio.ensure_future(_collect_segments(unlabeled_stream, unlabeled))
+        label_stream = None
+        label_reader = None
+        try:
+            # Long enough for the lidar to have settled into skipping labels.
+            await asyncio.sleep(0.1)
+            for _ in range(SETTLE_STEPS):
+                await tc.step()
+            assert _sweeps(unlabeled), "the stream without labels got no sweep while settling"
+
+            label_stream = ts.stream_lidar_scans(owner=owner, sensor=sensor).__aiter__()
+            label_reader = asyncio.ensure_future(_collect_segments(label_stream, labeled))
+            await asyncio.sleep(0.1)
+            steps = 0
+            while _first_sweep(labeled) is None:
+                assert steps < 4, (
+                    f"a label stream opened after {SETTLE_STEPS} sweeps without labels had no whole sweep "
+                    f"{steps} captures later"
+                )
+                await tc.step()
+                steps += 1
+                await asyncio.sleep(0.2)
+            return _first_sweep(labeled)
+        finally:
+            await _close(unlabeled_stream, unlabeled_reader)
+            if label_stream is not None:
+                await _close(label_stream, label_reader)
+
+    with _Rates([lidar_rig], fixed_step):
+        sweep = asyncio.run(run())
+
+    assert len(sweep) == sweep[0]["scan_count"], (
+        f"the label stream's first sweep has {len(sweep)} of its {sweep[0]['scan_count']} segments"
+    )
+    returns, labeled = _labeled_returns(sweep)
+    if not returns:
+        pytest.skip("The lidar has no return in its first sweep, so there was no label to look for.")
+    assert labeled, (
+        f"the first sweep of a label stream opened late has no labeled return of {returns}, in a scene "
+        "whose meshes are all labeled: it was answered from a capture that didn't render labels"
+    )
+
+
+def test_a_slow_lidar_renders_labels_for_a_request_waiting_past_the_debounce(lidar_rig, labeled_scene, fixed_step):
+    """A lidar whose captures are further apart than the label debounce must render labels for a
+    request that has been waiting for one all that time.
+
+    A request for labels keeps a lidar rendering them for a while after it arrives. A stream asks for
+    its next sweep as soon as its last one is written, so on a slow lidar its request has been waiting
+    longer than that by the next capture. A lidar that looked only at when the request arrived would
+    skip the labels with the request still waiting, and answer it with zeros."""
+    if not labeled_scene:
+        pytest.skip("The level has no static meshes to label, so there was no label to look for.")
+    owner, sensor = lidar_rig
+    period_steps = DEBOUNCE_FRAMES + 10
+    sweeps_wanted = 3
+
+    async def run():
+        stream = ts.stream_lidar_scans(owner=owner, sensor=sensor).__aiter__()
+        segments = []
+        reader = asyncio.ensure_future(_collect_segments(stream, segments))
+        try:
+            await asyncio.sleep(0.1)
+            for _ in range(sweeps_wanted * period_steps + 5):
+                await tc.step()
+                if len(_sweeps(segments)) > sweeps_wanted:
+                    break
+            await asyncio.sleep(0.2)
+        finally:
+            await _close(stream, reader)
+        return segments
+
+    with _Rates([lidar_rig], fixed_step / period_steps):
+        segments = asyncio.run(run())
+
+    sweeps = [sweep for _, sweep in _sweeps(segments) if len(sweep) == sweep[0]["scan_count"]]
+    assert len(sweeps) >= sweeps_wanted - 1, (
+        f"only {len(sweeps)} whole sweeps arrived from a lidar capturing every {period_steps} steps"
+    )
+    counts = [_labeled_returns(sweep) for sweep in sweeps]
+    if not any(returns for returns, _ in counts):
+        pytest.skip("The lidar has no return in its sweeps, so there was no label to look for.")
+    unlabeled = [index for index, (returns, labeled) in enumerate(counts) if returns and not labeled]
+    assert not unlabeled, (
+        f"sweeps {unlabeled} of {len(sweeps)} (returns, labeled returns) {counts} have no labeled return, "
+        f"on a lidar capturing every {period_steps} steps for a stream that wants labels: their captures "
+        "skipped labels with its request still waiting"
     )
 
 

@@ -143,6 +143,7 @@ enum class ETempoLidarSamplingStrategy : uint8
 };
 
 class UTempoLidar;
+class FTempoCustomDepthSkipViewExtension;
 class FTempoLidarParticipatingMediaViewExtension;
 
 // Which echo a beam reports when it detects more than one, e.g. a dust cloud in front of a wall.
@@ -401,6 +402,10 @@ protected:
 	// streams it answers. Under RequestsMutex.
 	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
 
+	// Takes the pending requests Read can answer out of PendingRequests: all of them if it was
+	// rendered with labels, and otherwise only those that set exclude_labels. Under RequestsMutex.
+	TArray<FLidarScanRequest> TakeRequestsAnsweredBy_Locked(const FTextureRead& Read);
+
 	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch
 	// its decode now, with the requests waiting for it, instead of at the game thread's next poll, which
 	// is the end of the step the client is running.
@@ -419,6 +424,10 @@ protected:
 	// The view extension running the participating media passes on this lidar's tile family,
 	// created on first use.
 	FTempoLidarParticipatingMediaViewExtension* GetOrCreateMediaExtension();
+
+	// The view extension that skips this lidar's custom depth pass while no client wants labels,
+	// created on first use.
+	FTempoCustomDepthSkipViewExtension* GetOrCreateCustomDepthSkipExtension();
 
 	// Begin UTempoTiledSceneCaptureComponent tile interface
 	virtual void SyncTiles() override;
@@ -671,6 +680,19 @@ protected:
 	// GetOrCreateMediaExtension. Released on unregister.
 	TSharedPtr<FTempoLidarParticipatingMediaViewExtension, ESPMode::ThreadSafe> MediaExtension;
 
+	// See GetOrCreateCustomDepthSkipExtension. Released on unregister.
+	TSharedPtr<FTempoCustomDepthSkipViewExtension, ESPMode::ThreadSafe> CustomDepthSkipExtension;
+
+	// The last frame a request without exclude_labels arrived or was answered. Labels stay on while
+	// such a request is pending and for LabelOffDebounceFrames after, the same allowance as color for
+	// a streaming client's gap between a response and its next request. Game thread only.
+	uint64 LastLabelRequestFrame = 0;
+	// Whether a request without exclude_labels was answered since the last capture. Set wherever a
+	// read is handed its requests (possibly off the game thread), under RequestsMutex; the next
+	// capture moves it into LastLabelRequestFrame.
+	bool bLabelRequestAnsweredSinceCapture = false;
+	static constexpr int32 LabelOffDebounceFrames = 30;
+
 	// Staging ring for the participating media results, sized like the atlas. Allocated only while
 	// participating media are simulated.
 	FTempoStagingTextureRing MediaStagingRing;
@@ -767,9 +789,9 @@ struct TLidarSharedTextureRead : TTextureReadBase<PixelType>
 {
 	TLidarSharedTextureRead(const FIntPoint& PackedSizeIn, int32 SequenceIdIn, double CaptureTimeIn,
 		const FString& OwnerNameIn, const FString& SensorNameIn, const FTransform& SensorTransformIn,
-		TArray<TUniquePtr<TTextureRead<PixelType>>> SlicesIn)
+		TArray<TUniquePtr<TTextureRead<PixelType>>> SlicesIn, bool bLabelsRenderedIn = true)
 		: TTextureReadBase<PixelType>(PackedSizeIn, SequenceIdIn, CaptureTimeIn, OwnerNameIn, SensorNameIn, SensorTransformIn),
-		  Slices(MoveTemp(SlicesIn))
+		  Slices(MoveTemp(SlicesIn)), bLabelsRendered(bLabelsRenderedIn)
 	{
 	}
 
@@ -785,6 +807,10 @@ struct TLidarSharedTextureRead : TTextureReadBase<PixelType>
 
 	// Per-slice reads preallocated at capture time with the correct metadata and sized buffers.
 	TArray<TUniquePtr<TTextureRead<PixelType>>> Slices;
+
+	// Whether this capture rendered the custom depth pass its labels come from. Without it every
+	// surface return's label is 0, and a request that wants labels waits for a later read.
+	bool bLabelsRendered;
 
 	// The participating media results of the whole atlas, and the staging texture they are read
 	// through. Empty and null when participating media were not simulated for this capture. The
