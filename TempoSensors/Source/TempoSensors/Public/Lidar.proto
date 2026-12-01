@@ -98,6 +98,8 @@ message LidarScanRequest {
   // sets this flag. The toggle has a real GPU cost — color mode uses Lumen + ray tracing.
   bool include_color = 3;
   // When true, this client does not read `labels` or `second_labels`. While every pending request
-  // sets this flag, the lidar skips its custom depth pass and surface returns carry label 0.
+  // sets this flag, the lidar skips its custom depth pass and surface returns carry label 0. A request
+  // without it is answered only with a scan rendered with labels, so a client that wants labels and
+  // joins while they are skipped can wait a capture or two longer for its first scan.
   bool exclude_labels = 4;
 }

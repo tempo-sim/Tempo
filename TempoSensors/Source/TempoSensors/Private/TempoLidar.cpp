@@ -69,6 +69,18 @@ namespace
 		}
 		return false;
 	}
+
+	bool AnyRequestsLabels(const TArray<FLidarScanRequest>& Requests)
+	{
+		for (const FLidarScanRequest& Req : Requests)
+		{
+			if (!Req.Request.exclude_labels())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 }
 
 TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
@@ -98,7 +110,8 @@ TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
 		TSharedPtr<FTextureRead> TextureRead = DecodesInFlight->load() == 0 ? TextureReadQueue.DequeueIfReadComplete() : nullptr;
 		if (TextureRead)
 		{
-			Future = DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(PendingRequests), GetWorld()->GetTimeSeconds());
+			TArray<FLidarScanRequest> Requests = TakeRequestsAnsweredBy_Locked(*TextureRead);
+			Future = DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(Requests), GetWorld()->GetTimeSeconds());
 		}
 	}
 
@@ -1210,6 +1223,36 @@ bool TTextureRead<FLidarPixelWithColor>::Decode(float TransmissionTime, TempoSen
 	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
 }
 
+TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FTextureRead& Read)
+{
+	const bool bLabelsRendered = Read.GetType() == TEXT("LidarColorShared")
+		? static_cast<const TLidarSharedTextureRead<FLidarPixelWithColor>&>(Read).bLabelsRendered
+		: static_cast<const TLidarSharedTextureRead<FLidarPixel>&>(Read).bLabelsRendered;
+	if (bLabelsRendered)
+	{
+		return MoveTemp(PendingRequests);
+	}
+	// A read captured without its custom depth pass has all-zero labels. A request that wants labels
+	// waits for the first read that has them, which RenderCapture renders while one is pending. Only
+	// the streams this read answers become the last answered (DecodeAndRespond_Locked), so the next
+	// read waits for each of them to ask again, as after any other read.
+	TArray<FLidarScanRequest> Answered;
+	TArray<FLidarScanRequest> Waiting;
+	for (FLidarScanRequest& Pending : PendingRequests)
+	{
+		if (Pending.Request.exclude_labels())
+		{
+			Answered.Add(MoveTemp(Pending));
+		}
+		else
+		{
+			Waiting.Add(MoveTemp(Pending));
+		}
+	}
+	PendingRequests = MoveTemp(Waiting);
+	return Answered;
+}
+
 TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime)
 {
 	// A decode that answers nobody leaves the last answered streams standing: they may still be
@@ -1306,10 +1349,13 @@ void UTempoLidar::LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& 
 		return;
 	}
 	bColorRequestedSinceSend |= AnyRequestsColor(PendingRequests);
+	// With only requests that want labels waiting, a read without them is decoded for nobody, as at the
+	// game thread's send, rather than held at the head of the queue in front of the labeled read.
+	TArray<FLidarScanRequest> Requests = TakeRequestsAnsweredBy_Locked(*TextureRead);
 	// What the game thread's next send would stamp: the read was captured at the end of a tick, after
 	// the last send, and the world's clock reads its capture time until the next tick.
 	const double TransmissionTime = FMath::Max(LastSendTimeSeconds, TextureRead->CaptureTime);
-	WatcherDecodes.Add(DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(PendingRequests), TransmissionTime));
+	WatcherDecodes.Add(DecodeAndRespond_Locked(MoveTemp(TextureRead), MoveTemp(Requests), TransmissionTime));
 }
 
 void UTempoLidar::WaitForDecodes()
@@ -1527,10 +1573,12 @@ void UTempoLidar::RenderCapture()
 		return;
 	}
 
+	bool bLabelsPending;
 	{
 		// A request still waiting counts toward the next capture too, even if a decode takes it first.
 		FScopeLock RequestsLock(&RequestsMutex);
 		bRequestedSinceCapture = !PendingRequests.IsEmpty();
+		bLabelsPending = AnyRequestsLabels(PendingRequests);
 	}
 
 	// Like the camera, the lidar renders its tiles via RenderTiles' own FSceneRenderer and never
@@ -1740,8 +1788,10 @@ void UTempoLidar::RenderCapture()
 	{
 		MediaExt->SetActive(true);
 	}
-	// Labels come only from the custom depth pass; skip it while no client has asked for them.
-	const bool bLabelsNeeded = GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
+	// Labels come only from the custom depth pass; skip it while no client wants them. A request for
+	// labels can wait longer than the debounce (a slow lidar, a long readback), so one still pending
+	// keeps the pass on too.
+	const bool bLabelsNeeded = bLabelsPending || GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 	FTempoCustomDepthSkipViewExtension* CustomDepthSkip = bLabelsNeeded ? nullptr : GetOrCreateCustomDepthSkipExtension();
 	if (CustomDepthSkip)
 	{
@@ -1755,6 +1805,7 @@ void UTempoLidar::RenderCapture()
 	{
 		CustomDepthSkip->SetActive(false);
 	}
+	const bool bLabelsRendered = CustomDepthSkip == nullptr;
 	if (bMedia)
 	{
 		MediaExt->SetActive(false);
@@ -1765,13 +1816,13 @@ void UTempoLidar::RenderCapture()
 	{
 		NewRead = MakeShared<TLidarSharedTextureRead<FLidarPixelWithColor>>(
 			FIntPoint(PackedX, MaxY), SequenceId, CaptureTime, GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MoveTemp(SlicesWithColor));
+			GetComponentTransform(), MoveTemp(SlicesWithColor), bLabelsRendered);
 	}
 	else
 	{
 		NewRead = MakeShared<TLidarSharedTextureRead<FLidarPixel>>(
 			FIntPoint(PackedX, MaxY), SequenceId, CaptureTime, GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MoveTemp(Slices));
+			GetComponentTransform(), MoveTemp(Slices), bLabelsRendered);
 	}
 
 	NewRead->StagingTexture = AcquireNextStagingTexture();

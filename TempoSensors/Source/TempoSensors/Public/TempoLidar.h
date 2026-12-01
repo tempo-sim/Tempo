@@ -402,6 +402,10 @@ protected:
 	// streams it answers. Under RequestsMutex.
 	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
 
+	// Takes the pending requests Read can answer out of PendingRequests: all of them if it was
+	// rendered with labels, and otherwise only those that set exclude_labels. Under RequestsMutex.
+	TArray<FLidarScanRequest> TakeRequestsAnsweredBy_Locked(const FTextureRead& Read);
+
 	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch
 	// its decode now, with the requests waiting for it, instead of at the game thread's next poll, which
 	// is the end of the step the client is running.
@@ -679,9 +683,9 @@ protected:
 	// See GetOrCreateCustomDepthSkipExtension. Released on unregister.
 	TSharedPtr<FTempoCustomDepthSkipViewExtension, ESPMode::ThreadSafe> CustomDepthSkipExtension;
 
-	// The last frame a request without exclude_labels was seen. Labels stay on for
-	// LabelOffDebounceFrames after it, the same allowance as color for a streaming client's gap
-	// between a response and its next request.
+	// The last frame a request without exclude_labels was seen. Labels stay on while such a request
+	// is pending and for LabelOffDebounceFrames after it arrived, the same allowance as color for a
+	// streaming client's gap between a response and its next request.
 	uint64 LastLabelRequestFrame = 0;
 	static constexpr int32 LabelOffDebounceFrames = 30;
 
@@ -781,9 +785,9 @@ struct TLidarSharedTextureRead : TTextureReadBase<PixelType>
 {
 	TLidarSharedTextureRead(const FIntPoint& PackedSizeIn, int32 SequenceIdIn, double CaptureTimeIn,
 		const FString& OwnerNameIn, const FString& SensorNameIn, const FTransform& SensorTransformIn,
-		TArray<TUniquePtr<TTextureRead<PixelType>>> SlicesIn)
+		TArray<TUniquePtr<TTextureRead<PixelType>>> SlicesIn, bool bLabelsRenderedIn = true)
 		: TTextureReadBase<PixelType>(PackedSizeIn, SequenceIdIn, CaptureTimeIn, OwnerNameIn, SensorNameIn, SensorTransformIn),
-		  Slices(MoveTemp(SlicesIn))
+		  Slices(MoveTemp(SlicesIn)), bLabelsRendered(bLabelsRenderedIn)
 	{
 	}
 
@@ -799,6 +803,10 @@ struct TLidarSharedTextureRead : TTextureReadBase<PixelType>
 
 	// Per-slice reads preallocated at capture time with the correct metadata and sized buffers.
 	TArray<TUniquePtr<TTextureRead<PixelType>>> Slices;
+
+	// Whether this capture rendered the custom depth pass its labels come from. Without it every
+	// surface return's label is 0, and a request that wants labels waits for a later read.
+	bool bLabelsRendered;
 
 	// The participating media results of the whole atlas, and the staging texture they are read
 	// through. Empty and null when participating media were not simulated for this capture. The
