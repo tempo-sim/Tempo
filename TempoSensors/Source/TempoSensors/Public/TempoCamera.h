@@ -40,6 +40,8 @@ enum class ETempoTextureFilterType : uint8
 struct FCameraPixelNoDepth
 {
 	static constexpr bool bSupportsDepth = false;
+	// The color bytes are B, G, R in memory order.
+	static constexpr bool bColorIsBGR = true;
 
 	uint8 B() const { return U1; }
 	uint8 G() const { return U2; }
@@ -94,6 +96,8 @@ private:
 struct FCameraPixelWithDepth
 {
 	static constexpr bool bSupportsDepth = true;
+	// The color bytes are R, G, B in memory order.
+	static constexpr bool bColorIsBGR = false;
 
 	uint8 B() const { return U3; }
 	uint8 G() const { return U2; }

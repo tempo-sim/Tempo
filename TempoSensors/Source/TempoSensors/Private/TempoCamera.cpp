@@ -446,6 +446,42 @@ static constexpr int32 GDecodeRowBands = 64;
 // Smallest band worth its own task. Below this the dispatch costs about as much as the decode.
 static constexpr int64 GDecodeMinPixelsPerBand = 16 * 1024;
 
+// Writes a row's colors as 3-byte pixels, swapping R and B when bSwap. Four pixels go out as
+// three 32-bit stores: the compiler does not vectorize a 4-byte to 3-byte repack, and a store per
+// byte takes about twice as long. Every pixel type keeps its three color bytes first.
+template <bool bSwap, typename PixelType>
+static void WriteColorRow(const PixelType* RESTRICT Src, char* RESTRICT Dst, int32 Width)
+{
+	static_assert(PLATFORM_LITTLE_ENDIAN, "The packing below assumes little-endian words");
+	auto Color = [](const PixelType& Pixel)
+	{
+		uint32 Word;
+		FMemory::Memcpy(&Word, &Pixel, sizeof(Word));
+		return bSwap ? ((Word >> 16) & 0xFFu) | (Word & 0xFF00u) | ((Word & 0xFFu) << 16) : Word;
+	};
+	int32 X = 0;
+	for (; X + 4 <= Width; X += 4)
+	{
+		const uint32 P0 = Color(Src[X]);
+		const uint32 P1 = Color(Src[X + 1]);
+		const uint32 P2 = Color(Src[X + 2]);
+		const uint32 P3 = Color(Src[X + 3]);
+		const uint32 Words[3] = {
+			(P0 & 0xFFFFFFu) | (P1 << 24),
+			((P1 >> 8) & 0xFFFFu) | (P2 << 16),
+			((P2 >> 16) & 0xFFu) | (P3 << 8),
+		};
+		FMemory::Memcpy(Dst + X * 3, Words, sizeof(Words));
+	}
+	for (; X < Width; ++X)
+	{
+		const uint32 P = Color(Src[X]);
+		Dst[X * 3 + 0] = static_cast<char>(P & 0xFFu);
+		Dst[X * 3 + 1] = static_cast<char>((P >> 8) & 0xFFu);
+		Dst[X * 3 + 2] = static_cast<char>((P >> 16) & 0xFFu);
+	}
+}
+
 namespace
 {
 	// Bounding boxes for one band, indexed by instance id. Labels are one byte, so a fixed table
@@ -624,23 +660,13 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 				if (ColorData)
 				{
 					char* const DstRow = ColorData + static_cast<int64>(Y) * Width * 3;
-					if (ColorEncoding == EColorImageEncoding::BGR8)
+					if ((ColorEncoding == EColorImageEncoding::BGR8) == PixelType::bColorIsBGR)
 					{
-						for (int32 X = 0; X < Width; ++X)
-						{
-							DstRow[X * 3 + 0] = SrcRow[X].B();
-							DstRow[X * 3 + 1] = SrcRow[X].G();
-							DstRow[X * 3 + 2] = SrcRow[X].R();
-						}
+						WriteColorRow<false>(SrcRow, DstRow, Width);
 					}
 					else
 					{
-						for (int32 X = 0; X < Width; ++X)
-						{
-							DstRow[X * 3 + 0] = SrcRow[X].R();
-							DstRow[X * 3 + 1] = SrcRow[X].G();
-							DstRow[X * 3 + 2] = SrcRow[X].B();
-						}
+						WriteColorRow<true>(SrcRow, DstRow, Width);
 					}
 				}
 
