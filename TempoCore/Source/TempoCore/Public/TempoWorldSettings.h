@@ -73,8 +73,8 @@ public:
 	//
 	// Call between steps, as a client's RPC is handled, not from an OnStep subscriber. Returns false,
 	// having changed nothing: while a Step is in progress; for a time that is not finite, is
-	// negative, or lies before the steps the current game frame has run; and on the settings of a
-	// streamed level.
+	// negative, lies before the steps the current game frame has run, or is too late for the step
+	// counter to hold; and on the settings of a streamed level.
 	bool SetSimTime(double SimTime);
 
 	// Whether SetSimTime(SimTime) would move the clock now, without moving it. For a caller that

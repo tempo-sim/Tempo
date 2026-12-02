@@ -373,7 +373,14 @@ bool ATempoWorldSettings::CanSetSimTime(double SimTime) const
 	// A time the clock cannot hold: not a number, before zero, or, part-way through a game frame, so
 	// early that the frame would have started before zero.
 	const double GameFrameElapsed = StepsIntoGameFrame > 0 ? World->TimeSeconds - GameFrameStartTime : 0.0;
-	return FMath::IsFinite(SimTime) && SimTime >= GameFrameElapsed;
+	if (!FMath::IsFinite(SimTime) || SimTime < GameFrameElapsed)
+	{
+		return false;
+	}
+	// Or so late that its count of steps (SyncFixedPointTime) would not fit the counter. The limit is 2^62,
+	// far from the counter's end, so the steps that follow fit too.
+	constexpr double MaxSteps = 4611686018427387904.0;
+	return SimTime * GetDefault<UTempoCoreSettings>()->GetSimulatedStepsPerSecond() < MaxSteps;
 }
 
 bool ATempoWorldSettings::SetSimTime(double SimTime)
