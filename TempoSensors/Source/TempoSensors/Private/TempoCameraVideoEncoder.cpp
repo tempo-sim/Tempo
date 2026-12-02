@@ -79,6 +79,26 @@ struct FTempoCameraVideoEncoder::FImpl
 	int32 NextWindowsCaptureSlot = 0;
 #endif
 
+#if PLATFORM_LINUX
+	struct FLinuxCaptureSlot
+	{
+		// Created with the External flag NVCodecs needs to import it into CUDA.
+		TSharedPtr<FVideoResourceRHI> Resource;
+		FGPUFenceRHIRef Fence;
+		double CaptureTime = 0.0;
+		int32 SequenceId = 0;
+		bool bCopyPending = false;
+		bool bReady = false;
+	};
+
+	// NVENC reads its input through CUDA, which does not wait for a copy the RHI command list has
+	// only recorded, so a resource copied and sent in one callback is encoded with the previous
+	// copy's pixels. Each capture is copied into a slot and sent once its GPU fence has completed,
+	// stamped with that capture's own time and sequence id.
+	TArray<FLinuxCaptureSlot> LinuxCaptureSlots;
+	int32 NextLinuxCaptureSlot = 0;
+#endif
+
 	FTempoCameraVideoEncoder::FConfig AppliedConfig;
 	bool bConfigured = false;
 
@@ -143,6 +163,10 @@ struct FTempoCameraVideoEncoder::FImpl
 		WindowsCaptureSlots.Reset();
 		NextWindowsCaptureSlot = 0;
 #endif
+#if PLATFORM_LINUX
+		LinuxCaptureSlots.Reset();
+		NextLinuxCaptureSlot = 0;
+#endif
 		bConfigured = false;
 		FrameCount = 0;
 	}
@@ -161,6 +185,10 @@ struct FTempoCameraVideoEncoder::FImpl
 #if PLATFORM_WINDOWS
 		WindowsCaptureSlots.Reset();
 		NextWindowsCaptureSlot = 0;
+#endif
+#if PLATFORM_LINUX
+		LinuxCaptureSlots.Reset();
+		NextLinuxCaptureSlot = 0;
 #endif
 
 		if (AppliedConfig.Width == 0 || AppliedConfig.Height == 0)
@@ -489,6 +517,88 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	}
 	Impl->LastWarnedUnsupportedFormat = PF_Unknown;
 
+#if PLATFORM_LINUX
+	{
+		constexpr int32 NumCaptureSlots = 3;
+		if (Impl->LinuxCaptureSlots.Num() != 0 && Impl->LinuxCaptureSlots[0].Resource->GetDescriptor() != Desc)
+		{
+			Impl->LinuxCaptureSlots.Reset();
+			Impl->NextLinuxCaptureSlot = 0;
+		}
+		if (Impl->LinuxCaptureSlots.Num() == 0)
+		{
+			Impl->LinuxCaptureSlots.SetNum(NumCaptureSlots);
+			for (FImpl::FLinuxCaptureSlot& Slot : Impl->LinuxCaptureSlots)
+			{
+				Slot.Resource = FVideoResourceRHI::Create(EncoderDevice, Desc, StagingFlags);
+				Slot.Fence = GDynamicRHI->RHICreateGPUFence(TEXT("TempoCameraVideoCaptureFence"));
+				if (!Slot.Resource.IsValid() || !Slot.Fence.IsValid())
+				{
+					UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder: failed to allocate a capture slot."));
+					Impl->LinuxCaptureSlots.Reset();
+					return;
+				}
+			}
+		}
+
+		// A slot whose copy the GPU has finished is ready to send; the oldest ready one goes first.
+		int32 CompletedSlotIndex = INDEX_NONE;
+		for (int32 Offset = 0; Offset < Impl->LinuxCaptureSlots.Num(); ++Offset)
+		{
+			const int32 SlotIndex = (Impl->NextLinuxCaptureSlot + Offset) % Impl->LinuxCaptureSlots.Num();
+			FImpl::FLinuxCaptureSlot& Slot = Impl->LinuxCaptureSlots[SlotIndex];
+			if (Slot.bCopyPending && Slot.Fence->Poll())
+			{
+				Slot.Fence->Clear();
+				Slot.bCopyPending = false;
+				Slot.bReady = true;
+			}
+			if (CompletedSlotIndex == INDEX_NONE && Slot.bReady)
+			{
+				CompletedSlotIndex = SlotIndex;
+			}
+		}
+
+		int32 CaptureSlotIndex = INDEX_NONE;
+		for (int32 Offset = 0; Offset < Impl->LinuxCaptureSlots.Num(); ++Offset)
+		{
+			const int32 SlotIndex = (Impl->NextLinuxCaptureSlot + Offset) % Impl->LinuxCaptureSlots.Num();
+			const FImpl::FLinuxCaptureSlot& Slot = Impl->LinuxCaptureSlots[SlotIndex];
+			if (!Slot.bCopyPending && !Slot.bReady)
+			{
+				CaptureSlotIndex = SlotIndex;
+				break;
+			}
+		}
+
+		if (CaptureSlotIndex != INDEX_NONE)
+		{
+			FImpl::FLinuxCaptureSlot& CaptureSlot = Impl->LinuxCaptureSlots[CaptureSlotIndex];
+			const FTextureRHIRef& SlotTexture = CaptureSlot.Resource->GetRaw().Texture;
+			FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
+			RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+			RHICmdList.Transition(FRHITransitionInfo(SlotTexture, ERHIAccess::Unknown, ERHIAccess::CopyDest));
+			RHICmdList.CopyTexture(Texture, SlotTexture, {});
+			RHICmdList.WriteGPUFence(CaptureSlot.Fence);
+			CaptureSlot.CaptureTime = CaptureTime;
+			CaptureSlot.SequenceId = SequenceId;
+			CaptureSlot.bCopyPending = true;
+		}
+
+		if (CompletedSlotIndex == INDEX_NONE)
+		{
+			// The first callback primes the asynchronous copy. Later callbacks send completed slots.
+			return;
+		}
+
+		FImpl::FLinuxCaptureSlot& CompletedSlot = Impl->LinuxCaptureSlots[CompletedSlotIndex];
+		EncodedCaptureTime = CompletedSlot.CaptureTime;
+		EncodedSequenceId = CompletedSlot.SequenceId;
+		InputResource = CompletedSlot.Resource;
+		CompletedSlot.bReady = false;
+		Impl->NextLinuxCaptureSlot = (CompletedSlotIndex + 1) % Impl->LinuxCaptureSlots.Num();
+	}
+#else
 	if (!Impl->StagingResource.IsValid()
 		|| Impl->StagingResource->GetDescriptor() != Desc)
 	{
@@ -504,6 +614,7 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	}
 	Impl->StagingResource->CopyFrom(Texture);
 	InputResource = Impl->StagingResource;
+#endif
 #endif
 
 	const uint32 KFI = Impl->AppliedConfig.KeyframeInterval > 0 ? Impl->AppliedConfig.KeyframeInterval : 30;
