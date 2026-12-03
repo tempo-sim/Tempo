@@ -129,8 +129,6 @@ protected:
 	void RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews, double MaxSeparation);
 	// As RenderFamily, for multi-tile cameras: at least two of them, with enough views between them.
 	void RenderTiledFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, double MaxSeparation);
-	static bool CanShareTiledFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared, double MaxSeparation);
-	static bool CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared, double MaxSeparation);
 	UTextureRenderTarget2D* GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size);
 	// Makes Camera's views trace Owner's Lumen scene (nullptr: their own).
 	void SetLumenSceneOwner(UTempoCamera* Camera, FSceneViewStateInterface* Owner);
@@ -142,6 +140,11 @@ protected:
 	// Drops the slots of destroyed cameras and the groups left with none.
 	void PruneCameraGroups();
 	void ReleaseGroupSlot(UTempoCamera* Camera);
+	// The slots of those of Cameras that have one, a bit each.
+	uint32 GetSlotMask(TConstArrayView<UTempoCamera*> Cameras) const;
+	// Logs what became of a group's cameras in a frame (a family, or none and why), the first time
+	// the group comes to that outcome with those cameras (SlotMask) and that Detail.
+	void LogGroupOutcome(int32 GroupId, uint8 Outcome, uint32 Detail, uint32 SlotMask, TFunctionRef<FString()> Describe);
 	// The group's cameras, in slot order.
 	TArray<UTempoCamera*> GetGroupCameras(int32 GroupId) const;
 
@@ -154,6 +157,8 @@ protected:
 		uint32 UsedSlots = 0;
 		// A group of multi-tile cameras.
 		bool bTiled = false;
+		// See LogGroupOutcome.
+		TSet<uint64> LoggedOutcomes;
 	};
 	// By group id. Ids are not reused, so a group's atlas is never taken for another's.
 	TMap<int32, FCameraGroup> Groups;
