@@ -58,7 +58,10 @@
 #include "SceneRendering.h"
 #include "ScenePrivate.h"
 #include "SceneCore.h"
+// FSceneViewState moved out of ScenePrivate.h into its own header in 5.8.
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8
 #include "SceneViewState.h"
+#endif
 #undef private
 
 namespace TempoMultiViewCapture
