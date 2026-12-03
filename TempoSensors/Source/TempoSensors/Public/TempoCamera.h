@@ -222,10 +222,10 @@ struct TEMPOSENSORS_API FTempoCameraIntrinsics
 	// (X right, Y down, in fractions of width/height). (Cx, Cy) follow OpenCV's pixel convention (see
 	// PrincipalPointToPixels), so a centered principal point is ((W-1)/2, (H-1)/2).
 	FTempoCameraIntrinsics(const FIntPoint& SizeXY, double FocalLength, const FVector2D& PrincipalPoint = FVector2D::ZeroVector);
-	const float Fx;
-	const float Fy;
-	const float Cx;
-	const float Cy;
+	const double Fx;
+	const double Fy;
+	const double Cx;
+	const double Cy;
 	// Image size in pixels. Carried explicitly so consumers don't infer it from 2*Cx, which is only
 	// valid for a centered principal point.
 	const int32 Width;

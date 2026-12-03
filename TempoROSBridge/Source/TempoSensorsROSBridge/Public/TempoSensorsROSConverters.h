@@ -3,6 +3,7 @@
 #pragma once
 
 #include "TempoROSConversion.h"
+#include "TempoROSCommonConverters.h"
 
 #include "TempoSensorsROSBridgeTypes.h"
 
@@ -163,13 +164,12 @@ struct TImplicitToROSConverter<FTempoCameraInfo>: TToROSConverter<sensor_msgs::m
 		ToType ToValue;
 
 		ToValue.header.frame_id = TCHAR_TO_UTF8(*TempoValue.FrameId);
-		ToValue.header.stamp.sec = TempoValue.Timestamp;
-		ToValue.header.stamp.nanosec = 1e9 * (TempoValue.Timestamp - ToValue.header.stamp.sec);
+		ToValue.header.stamp = TToROSConverter<builtin_interfaces::msg::Time, double>::Convert(TempoValue.Timestamp);
 
 		ToValue.width = TempoValue.Intrinsics.Width;
 		ToValue.height = TempoValue.Intrinsics.Height;
 
-		const float Fx = TempoValue.Intrinsics.Fx;
+		const double Fx = TempoValue.Intrinsics.Fx;
 		const double Fy = TempoValue.Intrinsics.Fy;
 		const double Cx = TempoValue.Intrinsics.Cx;
 		const double Cy = TempoValue.Intrinsics.Cy;
