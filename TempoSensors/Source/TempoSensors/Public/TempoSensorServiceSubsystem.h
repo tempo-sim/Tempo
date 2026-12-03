@@ -113,20 +113,31 @@ protected:
 	// families of up to MaxViews views (UTempoSensorsSettings::MaxCamerasPerViewFamily), each view
 	// copied back to its camera's target; every other capture renders as it always has.
 	void RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews);
-	void RenderFamily(FSceneInterface* Scene, int32 GroupIndex, TConstArrayView<UTempoCamera*> Cameras, int32 MaxViews);
+	// Renders the cameras as one family, or each alone when fewer than MinViews of them can share one.
+	void RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews);
 	static bool CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared);
-	UTextureRenderTarget2D* GetGroupAtlas(int32 GroupIndex, const UTextureRenderTarget2D* Like, const FIntPoint& Size);
+	UTextureRenderTarget2D* GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size);
 	// Makes Camera's views trace Owner's Lumen scene (nullptr: their own).
 	void SetLumenSceneOwner(UTempoCamera* Camera, FSceneViewStateInterface* Owner);
 	void ResetLumenSceneOwners();
+	// The view state whose Lumen scene the group's cameras trace, or nullptr while it has none: it
+	// gets one when it first renders a family.
+	FSceneViewStateInterface* GetGroupLumenOwner(int32 GroupId);
+	void ResetCameraGroups();
+	// Drops the slots of destroyed cameras and the groups left with none.
+	void PruneCameraGroups();
 
 	struct FCameraGroup
 	{
 		TWeakObjectPtr<AActor> Owner;
 		TWeakObjectPtr<UTempoCamera> First;
-		int32 NumSlots = 0;
+		TWeakObjectPtr<UTempoCamera> LumenOwner;
+		// One bit per slot a camera holds.
+		uint32 UsedSlots = 0;
 	};
-	TArray<FCameraGroup> Groups;
+	// By group id. Ids are not reused, so a group's atlas is never taken for another's.
+	TMap<int32, FCameraGroup> Groups;
+	int32 NextGroupId = 0;
 
 	struct FGroupSlot
 	{
@@ -140,6 +151,12 @@ protected:
 	TMap<int32, TObjectPtr<UTextureRenderTarget2D>> GroupAtlases;
 
 	// The cameras whose views trace another view state's Lumen scene (see
-	// TempoMultiViewCapture::SetLumenSceneOwner), with that view state.
-	TMap<TWeakObjectPtr<UTempoCamera>, FSceneViewStateInterface*> LumenSceneOwners;
+	// TempoMultiViewCapture::SetLumenSceneOwner), with the view keys of that view state and of the
+	// camera's own view states the redirect was set on.
+	struct FLumenRedirect
+	{
+		uint32 OwnerKey = 0;
+		TArray<uint32, TInlineAllocator<1>> ViewStateKeys;
+	};
+	TMap<TWeakObjectPtr<UTempoCamera>, FLumenRedirect> LumenSceneOwners;
 };
