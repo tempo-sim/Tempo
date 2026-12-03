@@ -41,6 +41,7 @@ namespace TempoSensors
 	class VideoFrame;
 	class SetPipelinedRenderingEnabledRequest;
 	class SetMaxCamerasPerViewFamilyRequest;
+	class SetMaxTiledCamerasPerViewFamilyRequest;
 	class SetMaxGroupedCameraSeparationRequest;
 }
 
@@ -79,6 +80,8 @@ public:
 	void SetPipelinedRenderingEnabled(const TempoSensors::SetPipelinedRenderingEnabledRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
 	void SetMaxCamerasPerViewFamily(const TempoSensors::SetMaxCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
+
+	void SetMaxTiledCamerasPerViewFamily(const TempoSensors::SetMaxTiledCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
 	void SetMaxGroupedCameraSeparation(const TempoSensors::SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 

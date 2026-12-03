@@ -45,6 +45,7 @@ using VideoRequest = TempoSensors::VideoRequest;
 using VideoFrame = TempoSensors::VideoFrame;
 using SetPipelinedRenderingEnabledRequest = TempoSensors::SetPipelinedRenderingEnabledRequest;
 using SetMaxCamerasPerViewFamilyRequest = TempoSensors::SetMaxCamerasPerViewFamilyRequest;
+using SetMaxTiledCamerasPerViewFamilyRequest = TempoSensors::SetMaxTiledCamerasPerViewFamilyRequest;
 using SetMaxGroupedCameraSeparationRequest = TempoSensors::SetMaxGroupedCameraSeparationRequest;
 
 void UTempoSensorServiceSubsystem::RegisterServices(FTempoServer& Server)
@@ -59,6 +60,7 @@ void UTempoSensorServiceSubsystem::RegisterServices(FTempoServer& Server)
 		StreamingRequestHandler(&SensorAsyncService::RequestStreamVideo, &UTempoSensorServiceSubsystem::StreamVideo),
 		SimpleRequestHandler(&SensorAsyncService::RequestSetPipelinedRenderingEnabled, &UTempoSensorServiceSubsystem::SetPipelinedRenderingEnabled),
 		SimpleRequestHandler(&SensorAsyncService::RequestSetMaxCamerasPerViewFamily, &UTempoSensorServiceSubsystem::SetMaxCamerasPerViewFamily),
+		SimpleRequestHandler(&SensorAsyncService::RequestSetMaxTiledCamerasPerViewFamily, &UTempoSensorServiceSubsystem::SetMaxTiledCamerasPerViewFamily),
 		SimpleRequestHandler(&SensorAsyncService::RequestSetMaxGroupedCameraSeparation, &UTempoSensorServiceSubsystem::SetMaxGroupedCameraSeparation)
 		);
 }
@@ -83,6 +85,21 @@ void UTempoSensorServiceSubsystem::SetMaxCamerasPerViewFamily(const SetMaxCamera
 
 	// Read at every frame's captures, which regroup the cameras when it has changed.
 	GetMutableDefault<UTempoSensorsSettings>()->SetMaxCamerasPerViewFamily(Request.max_cameras());
+
+	ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status_OK);
+}
+
+void UTempoSensorServiceSubsystem::SetMaxTiledCamerasPerViewFamily(const SetMaxTiledCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const
+{
+	if (Request.max_cameras() < 0 || Request.max_cameras() > UTempoSensorsSettings::MaxCamerasPerViewFamilyLimit)
+	{
+		ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+			std::string(TCHAR_TO_UTF8(*FString::Printf(TEXT("max_cameras must be between 0 and %d"), UTempoSensorsSettings::MaxCamerasPerViewFamilyLimit)))));
+		return;
+	}
+
+	// Read at every frame's captures, which regroup the cameras when it has changed.
+	GetMutableDefault<UTempoSensorsSettings>()->SetMaxTiledCamerasPerViewFamily(Request.max_cameras());
 
 	ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status_OK);
 }
@@ -251,9 +268,62 @@ namespace
 	constexpr int32 GroupSlotGuard = 64;
 	constexpr int32 GroupAtlasColumns = 2;
 
-	// Multi-tile cameras' tile atlases are blocks of their family's atlas, packed left to right in rows
-	// no wider than this (a wider block gets a row of its own), at offsets aligned like the slots.
-	constexpr int32 TiledGroupAtlasMaxRowWidth = 4096;
+	// Multi-tile cameras' tile atlases are blocks of their family's atlas, placed in their order left
+	// to right in rows no wider than MaxRowWidth (a wider block gets a row of its own), at offsets
+	// aligned like the slots. Returns the extent of the blocks.
+	FIntPoint PackBlocks(TConstArrayView<FIntPoint> Sizes, int32 MaxRowWidth, TArray<FIntPoint>* OutOffsets = nullptr)
+	{
+		FIntPoint Extent = FIntPoint::ZeroValue;
+		FIntPoint Cursor = FIntPoint::ZeroValue;
+		int32 RowHeight = 0;
+		for (const FIntPoint& Size : Sizes)
+		{
+			if (Cursor.X > 0 && Cursor.X + Size.X > MaxRowWidth)
+			{
+				Cursor = FIntPoint(0, Cursor.Y + RowHeight);
+				RowHeight = 0;
+			}
+			if (OutOffsets)
+			{
+				OutOffsets->Add(Cursor);
+			}
+			Extent = Extent.ComponentMax(Cursor + Size);
+			Cursor.X += Align(Size.X + GroupSlotGuard, GroupSlotAlignment);
+			RowHeight = FMath::Max(RowHeight, Align(Size.Y + GroupSlotGuard, GroupSlotAlignment));
+		}
+		return Extent;
+	}
+
+	// Packs the blocks with the row width that gives the smallest extent, which is the extent of the
+	// family's scene textures: every pixel of it, covered by a block or not, costs GPU memory in each
+	// of them. A row can only end after a block, so the widths worth trying are those of the runs of
+	// consecutive blocks. The same blocks always pack the same way.
+	FIntPoint PackBlocksTightly(TConstArrayView<FIntPoint> Sizes, TArray<FIntPoint>& OutOffsets)
+	{
+		const int32 MaxDimension = static_cast<int32>(GetMax2DTextureDimension());
+		int32 BestRowWidth = TNumericLimits<int32>::Max();
+		int64 BestArea = TNumericLimits<int64>::Max();
+		bool bBestFits = false;
+		for (int32 First = 0; First < Sizes.Num(); ++First)
+		{
+			int32 RunStart = 0;
+			for (int32 Last = First; Last < Sizes.Num(); ++Last)
+			{
+				const int32 RowWidth = RunStart + Sizes[Last].X;
+				RunStart += Align(Sizes[Last].X + GroupSlotGuard, GroupSlotAlignment);
+				const FIntPoint Extent = PackBlocks(Sizes, RowWidth);
+				const int64 Area = static_cast<int64>(Extent.X) * Extent.Y;
+				const bool bFits = Extent.GetMax() <= MaxDimension;
+				if ((bFits && !bBestFits) || (bFits == bBestFits && Area < BestArea))
+				{
+					BestRowWidth = RowWidth;
+					BestArea = Area;
+					bBestFits = bFits;
+				}
+			}
+		}
+		return PackBlocks(Sizes, BestRowWidth, &OutOffsets);
+	}
 
 	// Smallest family to form. With exactly two views Lumen keeps one view origin per view, and in
 	// 5.8 hardware-ray-traced radiosity then traces the second view's surface cache tiles in that
@@ -855,36 +925,28 @@ void UTempoSensorServiceSubsystem::RenderTiledFamily(FSceneInterface* Scene, int
 	FIntPoint AtlasSize = FIntPoint::ZeroValue;
 	{
 		TArray<const UTempoCamera*> Order;
-		if (Central)
+		TArray<FIntPoint> Sizes;
+		const auto AddBlock = [&Order, &Sizes](const UTempoCamera* Camera)
 		{
-			Order.Add(Central);
-		}
+			if (const UTextureRenderTarget2D* Tiles = Camera ? Camera->GetTilesTextureTarget() : nullptr)
+			{
+				Order.Add(Camera);
+				Sizes.Add(FIntPoint(Tiles->SizeX, Tiles->SizeY));
+			}
+		};
+		AddBlock(Central);
 		for (const UTempoCamera* Camera : GroupCameras)
 		{
 			if (Camera != Central)
 			{
-				Order.Add(Camera);
+				AddBlock(Camera);
 			}
 		}
-		FIntPoint Cursor = FIntPoint::ZeroValue;
-		int32 RowHeight = 0;
-		for (const UTempoCamera* Camera : Order)
+		TArray<FIntPoint> BlockOffsets;
+		AtlasSize = PackBlocksTightly(Sizes, BlockOffsets);
+		for (int32 Index = 0; Index < Order.Num(); ++Index)
 		{
-			const UTextureRenderTarget2D* Tiles = Camera->GetTilesTextureTarget();
-			if (!Tiles)
-			{
-				continue;
-			}
-			const FIntPoint Size(Tiles->SizeX, Tiles->SizeY);
-			if (Cursor.X > 0 && Cursor.X + Size.X > TiledGroupAtlasMaxRowWidth)
-			{
-				Cursor = FIntPoint(0, Cursor.Y + RowHeight);
-				RowHeight = 0;
-			}
-			Offsets.Add(Camera, Cursor);
-			AtlasSize = AtlasSize.ComponentMax(Cursor + Size);
-			Cursor.X += Align(Size.X + GroupSlotGuard, GroupSlotAlignment);
-			RowHeight = FMath::Max(RowHeight, Align(Size.Y + GroupSlotGuard, GroupSlotAlignment));
+			Offsets.Add(Order[Index], BlockOffsets[Index]);
 		}
 	}
 	UTextureRenderTarget2D* Atlas = GetGroupAtlas(GroupId, Members[0].Camera->GetTilesTextureTarget(), AtlasSize);
