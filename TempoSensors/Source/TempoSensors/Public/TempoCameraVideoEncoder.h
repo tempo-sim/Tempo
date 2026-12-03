@@ -63,6 +63,10 @@ public:
 	// CaptureTime/SequenceId are stamped onto each packet drained for this frame.
 	void EncodeRenderTarget_RenderThread(UTextureRenderTarget2D* RenderTarget, double CaptureTime, int32 SequenceId);
 
+	// Render-thread entry point for a render frame without a new capture. Sends the captures that are
+	// waiting for their copies to complete (Linux), so a capture is not held until the next one.
+	void SendCompletedCaptures_RenderThread();
+
 	// Game-thread drain. Moves all completed packets out of the internal queue.
 	void DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets);
 

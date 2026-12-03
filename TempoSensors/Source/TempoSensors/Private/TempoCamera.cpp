@@ -1305,6 +1305,11 @@ void UTempoCamera::OnRenderCompleted()
 	// RateHz-sized bitrate/GOP too fast. After Configure, so a failed reconfigure isn't counted.
 	if (CapturedVideoSequenceId == LastEncodedVideoSequenceId)
 	{
+		ENQUEUE_RENDER_COMMAND(TempoCameraSendCompletedVideoCaptures)(
+			[EncoderPtr](FRHICommandListImmediate&)
+			{
+				EncoderPtr->SendCompletedCaptures_RenderThread();
+			});
 		return;
 	}
 	LastEncodedVideoSequenceId = CapturedVideoSequenceId;
