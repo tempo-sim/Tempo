@@ -661,4 +661,24 @@ bool FTempoTrajectoryBodySpeedTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+//
+// Progress along a trajectory is reflected, so that a save of a simulation's reflected state carries
+// where on its trajectory a pawn is.
+//
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoTrajectoryProgressReflectedTest,
+	"Tempo.Movement.TrajectoryFollowing.ProgressReflected", TempoTrajectoryTestFlags)
+bool FTempoTrajectoryProgressReflectedTest::RunTest(const FString& Parameters)
+{
+	for (const TCHAR* PropertyName : { TEXT("ElapsedSeconds"), TEXT("DistanceAlongSpline"), TEXT("bReachedTrajectoryEnd"), TEXT("bReversingLeg") })
+	{
+		if (!ATrajectoryFollowingController::StaticClass()->FindPropertyByName(PropertyName))
+		{
+			AddError(FString::Printf(TEXT("%s should be a reflected property"), PropertyName));
+		}
+	}
+
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
