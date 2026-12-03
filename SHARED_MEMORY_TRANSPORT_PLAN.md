@@ -97,16 +97,18 @@ These differ from the first draft of this plan:
 - **Slot release ordering:** Rust and C++ free a slot with a release store. Python uses a plain 4-byte
   store, which is ordered after the copy on x86, but only in practice on ARM.
 
-Measured on the Mac (render-bound, so sim speed doesn't move; full 1080p rig, Python client):
+Measured on the Mac (render-bound, so sim speed doesn't move; full 1080p rig, Python client), before
+#701 moved write completions to the stream thread:
 
 | | Write wait / frame | gRPC `Write` total | Payload via shared memory |
 |---|---|---|---|
 | `TEMPO_SHARED_MEMORY=0` | 5.7 ms (p95 15.4) | 0.67 s | none |
 | shared memory | 0.3 ms (p95 0.4) | 0.09 s | 7.3 GB in 1,431 messages, none inline |
 
-Write latency barely moved (p50 123 ms off, 115 ms on). A write's completion is seen only when the
-game thread next polls the completion queue, so on a 380 ms frame that number mostly measures the
-polling interval.
+Write latency barely moved (p50 123 ms off, 115 ms on). A write's completion was then seen only when
+the game thread next polled the completion queue, so on a 380 ms frame that number mostly measured
+the polling interval. The stream thread now sees it at once, so a re-run should show the real
+latency.
 
 ## Decision gate
 
