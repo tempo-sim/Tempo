@@ -7,8 +7,9 @@
 #include "UObject/Package.h"
 
 // Pure unit tests for the camera light meter's reduction of a read-back histogram to the engine's
-// average scene luminance (ComputeAverageLuminanceWithoutOutlier), and for the exposure compensation
-// a bias curve gives that luminance. No RHI; run via Scripts/Test.sh Tempo.Sensors.ExposureMeter.
+// average scene luminance (ComputeAverageLuminanceWithoutOutlier), the exposure compensation a
+// bias curve gives that luminance, and the selection of the readings through a capture. No RHI;
+// run via Scripts/Test.sh Tempo.Sensors.ExposureMeter.
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -114,6 +115,24 @@ bool FTempoExposureMeterCurveCompensationTest::RunTest(const FString& Parameters
 
 	// No LUT: the curve itself.
 	TestNearlyEqual(TEXT("direct"), CompensationWith(Curve, 7.3f, 0), FMath::Exp2(Curve->GetFloatValue(7.3f)), 1e-4f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoExposureMeterNumThroughTest,
+	"Tempo.Sensors.ExposureMeter.NumThrough", TempoExposureMeterTestFlags)
+bool FTempoExposureMeterNumThroughTest::RunTest(const FString& Parameters)
+{
+	TArray<FTempoCameraExposureMeter::FMeasurement> Measurements;
+	for (const int64 Id : { 3, 4, 6 })  // 5 had an empty histogram
+	{
+		Measurements.AddDefaulted_GetRef().CaptureId = Id;
+	}
+	TestEqual(TEXT("before the oldest"), FTempoCameraExposureMeter::NumThrough(Measurements, 2), 0);
+	TestEqual(TEXT("inclusive"), FTempoCameraExposureMeter::NumThrough(Measurements, 4), 2);
+	TestEqual(TEXT("a capture with no reading"), FTempoCameraExposureMeter::NumThrough(Measurements, 5), 2);
+	TestEqual(TEXT("past the newest"), FTempoCameraExposureMeter::NumThrough(Measurements, 9), 3);
+	TestEqual(TEXT("empty"), FTempoCameraExposureMeter::NumThrough({}, 9), 0);
+
 	return true;
 }
 
