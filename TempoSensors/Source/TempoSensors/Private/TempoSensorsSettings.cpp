@@ -141,6 +141,12 @@ void UTempoSensorsSettings::SetMaxCamerasPerViewFamily(int32 MaxCamerasPerViewFa
 	MaxCamerasPerViewFamily = FMath::Clamp(MaxCamerasPerViewFamilyIn, 0, MaxCamerasPerViewFamilyLimit);
 }
 
+void UTempoSensorsSettings::SetMaxTiledCamerasPerViewFamily(int32 MaxTiledCamerasPerViewFamilyIn)
+{
+	// Read at every frame's captures, so no listeners to notify.
+	MaxTiledCamerasPerViewFamily = FMath::Clamp(MaxTiledCamerasPerViewFamilyIn, 0, MaxCamerasPerViewFamilyLimit);
+}
+
 void UTempoSensorsSettings::SetMaxGroupedCameraSeparation(double MaxGroupedCameraSeparationIn)
 {
 	// Read at every frame's captures, so no listeners to notify.

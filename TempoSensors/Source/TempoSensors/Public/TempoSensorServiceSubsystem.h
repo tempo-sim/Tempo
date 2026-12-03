@@ -41,6 +41,7 @@ namespace TempoSensors
 	class VideoFrame;
 	class SetPipelinedRenderingEnabledRequest;
 	class SetMaxCamerasPerViewFamilyRequest;
+	class SetMaxTiledCamerasPerViewFamilyRequest;
 	class SetMaxGroupedCameraSeparationRequest;
 }
 
@@ -80,6 +81,8 @@ public:
 
 	void SetMaxCamerasPerViewFamily(const TempoSensors::SetMaxCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
+	void SetMaxTiledCamerasPerViewFamily(const TempoSensors::SetMaxTiledCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
+
 	void SetMaxGroupedCameraSeparation(const TempoSensors::SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
 protected:
@@ -118,11 +121,14 @@ protected:
 	// Renders the fast-path cameras of an actor that sit within MaxSeparation of each other
 	// (UTempoSensorsSettings::MaxGroupedCameraSeparation) as the views of shared view families of up
 	// to MaxViews views (UTempoSensorsSettings::MaxCamerasPerViewFamily), each view copied back to
-	// its camera's target; every other capture renders as it always has.
-	void RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews, double MaxSeparation);
+	// its camera's target, and its multi-tile cameras that sit as close together as families of up to
+	// MaxTiledCameras cameras' tiles (MaxTiledCamerasPerViewFamily), each camera's tile atlas copied
+	// back; every other capture renders as it always has.
+	void RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews, int32 MaxTiledCameras, double MaxSeparation);
 	// Renders the cameras as one family, or each alone when fewer than MinViews of them can share one.
 	void RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews, double MaxSeparation);
-	static bool CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared, double MaxSeparation);
+	// As RenderFamily, for multi-tile cameras: at least two of them, with enough views between them.
+	void RenderTiledFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, double MaxSeparation);
 	UTextureRenderTarget2D* GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size);
 	// Makes Camera's views trace Owner's Lumen scene (nullptr: their own).
 	void SetLumenSceneOwner(UTempoCamera* Camera, FSceneViewStateInterface* Owner);
@@ -133,6 +139,14 @@ protected:
 	void ResetCameraGroups();
 	// Drops the slots of destroyed cameras and the groups left with none.
 	void PruneCameraGroups();
+	void ReleaseGroupSlot(UTempoCamera* Camera);
+	// The slots of those of Cameras that have one, a bit each.
+	uint32 GetSlotMask(TConstArrayView<UTempoCamera*> Cameras) const;
+	// Logs what became of a group's cameras in a frame (a family, or none and why), the first time
+	// the group comes to that outcome with those cameras (SlotMask) and that Detail.
+	void LogGroupOutcome(int32 GroupId, uint8 Outcome, uint32 Detail, uint32 SlotMask, TFunctionRef<FString()> Describe);
+	// The group's cameras, in slot order.
+	TArray<UTempoCamera*> GetGroupCameras(int32 GroupId) const;
 
 	struct FCameraGroup
 	{
@@ -141,6 +155,10 @@ protected:
 		TWeakObjectPtr<UTempoCamera> LumenOwner;
 		// One bit per slot a camera holds.
 		uint32 UsedSlots = 0;
+		// A group of multi-tile cameras.
+		bool bTiled = false;
+		// See LogGroupOutcome.
+		TSet<uint64> LoggedOutcomes;
 	};
 	// By group id. Ids are not reused, so a group's atlas is never taken for another's.
 	TMap<int32, FCameraGroup> Groups;
@@ -152,7 +170,10 @@ protected:
 		int32 Slot = 0;
 	};
 	TMap<TWeakObjectPtr<UTempoCamera>, FGroupSlot> GroupSlots;
+	// The cameras a line was logged for saying why they are in no group.
+	TSet<TWeakObjectPtr<UTempoCamera>> LoggedUngroupedCameras;
 	int32 LastMaxViews = -1;
+	int32 LastMaxTiledCameras = -1;
 	double LastMaxSeparation = -1.0;
 
 	UPROPERTY(Transient)

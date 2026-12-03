@@ -47,6 +47,15 @@ message SetMaxCamerasPerViewFamilyRequest {
   int32 max_cameras = 1;
 }
 
+message SetMaxTiledCamerasPerViewFamilyRequest {
+  // The most multi-tile cameras (those whose lens is rendered as several tiles) to render in one view
+  // family, holding all their tiles. As for single-view cameras, they must be of one actor and sit
+  // within the maximum grouped camera separation of each other. 0 or 1: every camera renders its
+  // own family. At most 16. A family's intermediate render targets are sized for all of its tiles
+  // together, so a larger family saves more render time and needs more GPU memory at once.
+  int32 max_cameras = 1;
+}
+
 message SetMaxGroupedCameraSeparationRequest {
   // The farthest apart, in meters, two cameras of one actor may be to render in one view family.
   // A family shares one global illumination scene, positioned for one of its cameras, which matches
@@ -72,6 +81,8 @@ service SensorService {
   rpc SetPipelinedRenderingEnabled(SetPipelinedRenderingEnabledRequest) returns (TempoCore.Empty);
 
   rpc SetMaxCamerasPerViewFamily(SetMaxCamerasPerViewFamilyRequest) returns (TempoCore.Empty);
+
+  rpc SetMaxTiledCamerasPerViewFamily(SetMaxTiledCamerasPerViewFamilyRequest) returns (TempoCore.Empty);
 
   rpc SetMaxGroupedCameraSeparation(SetMaxGroupedCameraSeparationRequest) returns (TempoCore.Empty);
 }
