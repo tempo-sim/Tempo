@@ -2,6 +2,7 @@
 
 #include "TempoCameraExposureMeter.h"
 
+#include "Curves/CurveFloat.h"
 #include "Misc/ScopeLock.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
@@ -158,4 +159,29 @@ bool FTempoCameraExposureMeter::AverageLuminance(const uint32* Histogram, const 
 
 	OutLuminance = static_cast<float>(FMath::Exp2(SumLog / SumWeight));
 	return true;
+}
+
+float FTempoCameraExposureMeter::ExposureCompensationFromCurve(const UCurveFloat* Curve, float AverageLuminance, float LuminanceMax,
+	int32 NumSamples, float MinX, float MaxX)
+{
+	if (!Curve || AverageLuminance <= 0.0f)
+	{
+		return 1.0f;
+	}
+	// The average luminance remapped from middle grey to the white point, as EV100.
+	const float EV100 = FMath::Log2(AverageLuminance / 0.18f / LuminanceMax);
+	if (NumSamples <= 0)
+	{
+		return FMath::Exp2(Curve->GetFloatValue(EV100));
+	}
+
+	// The LUT holds 2^curve at NumSamples evenly spaced EV100s, ends included. Linear filtering lerps
+	// between the two around the EV100 and clamps to the ends.
+	NumSamples = FMath::Max(NumSamples, 2);
+	const float Delta = (MaxX - MinX) / (NumSamples - 1);
+	const float Sample = FMath::Clamp((EV100 - MinX) / Delta, 0.0f, static_cast<float>(NumSamples - 1));
+	const int32 Index = FMath::Min(FMath::FloorToInt32(Sample), NumSamples - 2);
+	const float Lower = FMath::Exp2(Curve->GetFloatValue(MinX + Delta * Index));
+	const float Upper = FMath::Exp2(Curve->GetFloatValue(MinX + Delta * (Index + 1)));
+	return FMath::Lerp(Lower, Upper, Sample - Index);
 }

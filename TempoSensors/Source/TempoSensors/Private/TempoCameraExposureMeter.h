@@ -8,6 +8,7 @@
 
 class FRHIGPUBufferReadback;
 class FTextureRenderTargetResource;
+class UCurveFloat;
 
 // A camera's light meter: the engine's exposure histogram of each capture's stitched HDR image,
 // read back and reduced to the engine's average scene luminance, tagged with the capture it measured.
@@ -55,6 +56,13 @@ public:
 
 	// ComputeAverageLuminanceWithoutOutlier over a read-back histogram.
 	static bool AverageLuminance(const uint32* Histogram, const FSettings& Settings, float& OutLuminance);
+
+	// The exposure compensation the engine gives a view whose histogram averages AverageLuminance
+	// through its bias curve, baked to a LUT of NumSamples over [MinX, MaxX] and sampled with linear
+	// filtering (EyeAdaptationCommon), or evaluated directly when NumSamples is 0
+	// (GetAutoExposureCompensationFromCurve). 1 with no curve or no luminance.
+	static float ExposureCompensationFromCurve(const UCurveFloat* Curve, float AverageLuminance, float LuminanceMax,
+		int32 NumSamples, float MinX, float MaxX);
 
 private:
 	struct FPending
