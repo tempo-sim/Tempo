@@ -2,11 +2,13 @@
 
 #include "TempoCameraExposureMeter.h"
 
+#include "Curves/CurveFloat.h"
 #include "Misc/AutomationTest.h"
+#include "UObject/Package.h"
 
 // Pure unit tests for the camera light meter's reduction of a read-back histogram to the engine's
-// average scene luminance (ComputeAverageLuminanceWithoutOutlier). No RHI; run via
-// Scripts/Test.sh Tempo.Sensors.ExposureMeter.
+// average scene luminance (ComputeAverageLuminanceWithoutOutlier), and for the exposure compensation
+// a bias curve gives that luminance. No RHI; run via Scripts/Test.sh Tempo.Sensors.ExposureMeter.
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -67,6 +69,51 @@ bool FTempoExposureMeterAverageLuminanceTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("empty band: valid"), FTempoCameraExposureMeter::AverageLuminance(Histogram, MakeSettings(0.5f, 0.5f), Luminance));
 	TestNearlyEqual(TEXT("empty band: one"), Luminance, 1.0f, 1e-6f);
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoExposureMeterCurveCompensationTest,
+	"Tempo.Sensors.ExposureMeter.CurveCompensation", TempoExposureMeterTestFlags)
+bool FTempoExposureMeterCurveCompensationTest::RunTest(const FString& Parameters)
+{
+	constexpr float LuminanceMax = 1.2f;
+	constexpr int32 NumSamples = 64;
+	constexpr float MinX = -10.0f;
+	constexpr float MaxX = 20.0f;
+	const float Delta = (MaxX - MinX) / (NumSamples - 1);
+	const auto LuminanceAtEV = [&](float EV) { return 0.18f * LuminanceMax * FMath::Exp2(EV); };
+	const auto CompensationWith = [&](const UCurveFloat* Curve, float EV, int32 Samples)
+	{
+		return FTempoCameraExposureMeter::ExposureCompensationFromCurve(Curve, LuminanceAtEV(EV), LuminanceMax, Samples, MinX, MaxX);
+	};
+	const auto Compensation = [&](const UCurveFloat* Curve, float EV) { return CompensationWith(Curve, EV, NumSamples); };
+
+	// A curve with a kink, so that linear filtering of 2^curve differs from 2^(the curve).
+	UCurveFloat* Curve = NewObject<UCurveFloat>(GetTransientPackage());
+	Curve->FloatCurve.AddKey(-10.0f, -2.0f);
+	Curve->FloatCurve.AddKey(0.0f, 0.0f);
+	Curve->FloatCurve.AddKey(20.0f, 4.0f);
+
+	TestEqual(TEXT("no curve"), Compensation(nullptr, 3.0f), 1.0f);
+	TestEqual(TEXT("no luminance"), FTempoCameraExposureMeter::ExposureCompensationFromCurve(Curve, 0.0f, LuminanceMax, NumSamples, MinX, MaxX), 1.0f);
+
+	// On a LUT sample: the curve's own value there.
+	const float OnSample = MinX + Delta * 30;
+	TestNearlyEqual(TEXT("on a sample"), Compensation(Curve, OnSample), FMath::Exp2(Curve->GetFloatValue(OnSample)), 1e-4f);
+
+	// Between two: the mean of their gains, not the gain of the mean EV.
+	const float Lower = FMath::Exp2(Curve->GetFloatValue(MinX + Delta * 20));
+	const float Upper = FMath::Exp2(Curve->GetFloatValue(MinX + Delta * 21));
+	TestNearlyEqual(TEXT("between samples"), Compensation(Curve, MinX + Delta * 20.5f), 0.5f * (Lower + Upper), 1e-4f);
+	TestTrue(TEXT("between samples: not the curve at the EV"),
+		FMath::Abs(Compensation(Curve, MinX + Delta * 20.5f) - FMath::Exp2(Curve->GetFloatValue(MinX + Delta * 20.5f))) > 1e-4f);
+
+	// Outside the LUT: clamped to its ends.
+	TestNearlyEqual(TEXT("below the LUT"), Compensation(Curve, MinX - 5.0f), FMath::Exp2(-2.0f), 1e-4f);
+	TestNearlyEqual(TEXT("above the LUT"), Compensation(Curve, MaxX + 5.0f), FMath::Exp2(4.0f), 1e-4f);
+
+	// No LUT: the curve itself.
+	TestNearlyEqual(TEXT("direct"), CompensationWith(Curve, 7.3f, 0), FMath::Exp2(Curve->GetFloatValue(7.3f)), 1e-4f);
 	return true;
 }
 

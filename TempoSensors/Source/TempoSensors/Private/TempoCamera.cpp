@@ -133,6 +133,22 @@ namespace
 		return IsExtendedLuminanceRangeEnabled() ? FMath::Log2(Luminance / LuminanceMax) : Luminance;
 	}
 
+	// The exposure compensation the engine gives a view whose histogram averages AverageLuminance
+	// through its bias curve, under the LUT settings the engine reads
+	// (r.EyeAdaptation.ExposureCompensationCurveLUT and its NumSamples, MinX and MaxX).
+	float GetExposureCompensationFromCurve(const UCurveFloat* Curve, float AverageLuminance, float LuminanceMax)
+	{
+		static const IConsoleVariable* LUTCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT"));
+		static const IConsoleVariable* NumSamplesCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.NumSamples"));
+		static const IConsoleVariable* MinXCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.MinX"));
+		static const IConsoleVariable* MaxXCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.EyeAdaptation.ExposureCompensationCurveLUT.MaxX"));
+		const bool bLUT = LUTCVar && LUTCVar->GetBool();
+		const int32 NumSamples = bLUT ? FMath::Max(2, NumSamplesCVar ? NumSamplesCVar->GetInt() : 64) : 0;
+		const float MinX = MinXCVar ? MinXCVar->GetFloat() : -10.0f;
+		const float MaxX = MaxXCVar ? MaxXCVar->GetFloat() : 20.0f;
+		return FTempoCameraExposureMeter::ExposureCompensationFromCurve(Curve, AverageLuminance, LuminanceMax, NumSamples, MinX, MaxX);
+	}
+
 	// How densely a tile's perspective render (at UpsamplingFactor 1) samples its output, from the
 	// singular values of the Jacobian of the output->render pixel mapping. At an output pixel, the
 	// render supplies Sigma render pixels per output pixel along each principal direction, so an
@@ -2304,8 +2320,9 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 			// Pin the proxy to an exposure of exactly 1 so it only tonemaps: the tiles already carry
 			// the camera's exposure (UpdateSharedExposure, metered by ExposureMeter). A histogram
 			// method with an empty brightness range makes the engine force that one exposure every
-			// frame with no smoothing; the exposure it reports back is folded in as ProxyGain. The
-			// camera's own range, speed and bias settings are applied by the controller instead.
+			// frame with no smoothing, times the bias curve, which UpdateSharedExposure divides out as
+			// ProxyGain. The camera's own range, speed, bias and bias curve settings are applied by the
+			// controller instead.
 			FPostProcessSettings& ProxyPP = PostProcessSettings;
 			const uint8 SavedOverrideMethod = ProxyPP.bOverride_AutoExposureMethod;
 			const uint8 SavedOverrideMinBrightness = ProxyPP.bOverride_AutoExposureMinBrightness;
@@ -2316,15 +2333,25 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 			const float SavedMaxBrightness = ProxyPP.AutoExposureMaxBrightness;
 			const float SavedBias = ProxyPP.AutoExposureBias;
 
+			// OverridePostProcessSettings lerps these three from the scene's values by
+			// PostProcessBlendWeight. Overshoot so that the blend lands on the pin at any weight, not
+			// just 1; below 1 the min and max can come out an ulp apart, which the engine's clamp absorbs.
+			const float PinWeight = FMath::Clamp(PostProcessBlendWeight, UE_KINDA_SMALL_NUMBER, 1.0f);
+			const FTempoAutoExposureSettings SceneAE = ResolveAutoExposureSettings(GetWorld(), GetComponentLocation(), PostProcessSettings, 0.0f);
+			const auto PinTo = [PinWeight](float Scene, float Pin)
+			{
+				return PinWeight >= 1.0f ? Pin : Scene + (Pin - Scene) / PinWeight;
+			};
+
 			const float MeterBrightness = LuminanceToBrightness(1.0f, GetLuminanceMax());
 			ProxyPP.bOverride_AutoExposureMethod = true;
 			ProxyPP.AutoExposureMethod = AEM_Histogram;
 			ProxyPP.bOverride_AutoExposureMinBrightness = true;
-			ProxyPP.AutoExposureMinBrightness = MeterBrightness;
+			ProxyPP.AutoExposureMinBrightness = PinTo(SceneAE.MinBrightness, MeterBrightness);
 			ProxyPP.bOverride_AutoExposureMaxBrightness = true;
-			ProxyPP.AutoExposureMaxBrightness = MeterBrightness;
+			ProxyPP.AutoExposureMaxBrightness = PinTo(SceneAE.MaxBrightness, MeterBrightness);
 			ProxyPP.bOverride_AutoExposureBias = true;
-			ProxyPP.AutoExposureBias = 0.0f;
+			ProxyPP.AutoExposureBias = PinTo(SceneAE.Bias, 0.0f);
 
 			// The PPM sits at "scene color before bloom" and samples only the stitched HDR target, so
 			// everything the renderer produces upstream of it is discarded. With no geometry drawn,
@@ -2924,12 +2951,6 @@ void UTempoCamera::UpdateSharedExposure(bool bSingleTileFastPath, FTempoCameraTi
 		return;
 	}
 
-	FSceneViewStateInterface* ProxyViewState = GetViewState(0);
-	if (!ProxyViewState)
-	{
-		return;
-	}
-
 	TArray<FTempoCameraExposureMeter::FMeasurement> Measurements;
 	ExposureMeter->Consume(Measurements);
 
@@ -2943,6 +2964,7 @@ void UTempoCamera::UpdateSharedExposure(bool bSingleTileFastPath, FTempoCameraTi
 	// in capture order, adapting over the sim time between their captures. A capture the GPU hasn't
 	// finished metering is consumed on a later one; none is ever divided by another's exposure.
 	float SceneLuminance = -1.0f;
+	float MeteredLuminance = -1.0f;
 	for (const FTempoCameraExposureMeter::FMeasurement& Measurement : Measurements)
 	{
 		if (Measurement.CaptureId <= ExposureMeterSeedCaptureId)
@@ -2953,6 +2975,7 @@ void UTempoCamera::UpdateSharedExposure(bool bSingleTileFastPath, FTempoCameraTi
 		// The meter measured the stitched image, which already carries the bias its tiles rendered
 		// with. Undo that to recover the scene luminance the engine's rules are written against.
 		SceneLuminance = Measurement.MeasuredLuminance / TileExposureFromBias(Measurement.AppliedBias);
+		MeteredLuminance = Measurement.MeasuredLuminance;
 		const float TargetLuminance = FMath::Clamp(SceneLuminance, MinWhitePointLuminance * MiddleGrey, MaxWhitePointLuminance * MiddleGrey) / MiddleGrey;
 
 		// The engine snaps to the target on a camera cut, with an empty range, or with invalid speeds.
@@ -2992,19 +3015,22 @@ void UTempoCamera::UpdateSharedExposure(bool bSingleTileFastPath, FTempoCameraTi
 	// GetAutoExposureCompensationFromCurve: the bias curve is keyed on the metered scene's EV100
 	// (the unsmoothed average luminance, remapped from middle grey to white) and applied without
 	// smoothing, so the exposure compensation responds immediately to what the scene is doing.
-	float Bias = AE.Bias;
-	if (AE.BiasCurve)
-	{
-		const float SceneEV100 = FMath::Log2(SceneLuminance / LuminanceMax) + FMath::Log2(1.0f / MiddleGrey);
-		Bias += AE.BiasCurve->GetFloatValue(SceneEV100);
-	}
+	const float CurveCompensation = GetExposureCompensationFromCurve(AE.BiasCurve, SceneLuminance, LuminanceMax);
 
-	const float ExposureScale = FMath::Exp2(Bias) / FMath::Max(SmoothedSceneLuminance, 0.0001f);
+	const float ExposureScale = FMath::Exp2(AE.Bias) * CurveCompensation / FMath::Max(SmoothedSceneLuminance, 0.0001f);
 
-	// The proxy is pinned to an exposure of 1. Fold in whatever it actually reports so that, say, a
-	// partial PostProcessBlendWeight cannot double-expose the output.
-	const float ProxyExposure = ProxyViewState->GetLastEyeAdaptationExposure();
-	const float ProxyGain = ProxyExposure > 0.0f ? ProxyExposure : 1.0f;
+	// The proxy is pinned to an exposure of 1, but the engine still multiplies that by the bias curve,
+	// keyed on the proxy's own histogram of the stitched image; a null override cannot clear a
+	// volume's curve, since FSceneView::OverridePostProcessSettings ignores null curves. Model that
+	// gain from the reading consumed above, whose meter histograms the same image with the same
+	// percentiles and range (but without the view's meter mask, if it has one). That is the gain of
+	// the capture that was metered, not of the capture this bias will render: the two differ while
+	// the scene's luminance is changing, and the loop settles only for a curve shallower than 1 EV
+	// per EV. The proxy's own exposure readback lags the same way but is not tied to a capture, so
+	// which one it reflects depends on GPU timing. Only the curve is divided out: anything else that
+	// moves the proxy off its pin is not. That includes r.ExposureOffset, which the engine adds to
+	// every view's bias: it brightens the output once, as it does a single-tile camera's.
+	const float ProxyGain = GetExposureCompensationFromCurve(AE.BiasCurve, MeteredLuminance, LuminanceMax);
 
 	SharedExposureBias = BiasFromTileExposure(ExposureScale / ProxyGain);
 }
