@@ -207,12 +207,11 @@ void UTempoSensorsROSBridgeSubsystem::UpdatePublishers()
 				const FString CameraInfoTopic = CameraInfoTopicFromBaseTopic(Topic);
 				PossiblyStaleTopics.Remove(CameraInfoTopic);
 
-				// The optical frame published below, as in the images' headers.
-				FTempoCameraInfo CameraInfoMessage(Camera->GetIntrinsics(), Camera->GetLensParameters(),
+				// The optical frame published below, as in the images' headers. Stamped when an image is published.
+				FScopeLock Lock(&MeasurementReceivedMutex);
+				TopicCameraInfos.Add(Topic, FTempoCameraInfo(Camera->GetIntrinsics(), Camera->GetLensParameters(),
 					FString::Printf(TEXT("%s/%s/optical"), *Sensor->GetOwnerName(), *Sensor->GetSensorName()),
-					GetWorld()->GetTimeSeconds());
-
-				ROSNode->Publish(CameraInfoTopicFromBaseTopic(Topic), CameraInfoMessage);
+					0.0));
 			}
 
 			if (const USceneComponent* SensorSceneComponent = Cast<USceneComponent>(Sensor))
@@ -234,6 +233,8 @@ void UTempoSensorsROSBridgeSubsystem::UpdatePublishers()
 	for (const FString& StaleTopic : PossiblyStaleTopics)
 	{
 		ROSNode->RemovePublisher(StaleTopic);
+		FScopeLock Lock(&MeasurementReceivedMutex);
+		TopicCameraInfos.Remove(StaleTopic);
 	}
 
 	const TMap<FString, TUniquePtr<FTempoROSPublisher>>& Publishers = ROSNode->GetPublishers();
@@ -270,6 +271,14 @@ void UTempoSensorsROSBridgeSubsystem::OnMeasurementReceived(const MeasurementTyp
 	if (Status.ok())
 	{
 		ROSNode->Publish(Topic, Image);
+
+		// ROS camera consumers pair an image with its CameraInfo by exact stamp.
+		if (const FTempoCameraInfo* CameraInfo = TopicCameraInfos.Find(Topic))
+		{
+			FTempoCameraInfo StampedCameraInfo = *CameraInfo;
+			StampedCameraInfo.Timestamp = Image.header().capture_time_s();
+			ROSNode->Publish(CameraInfoTopicFromBaseTopic(Topic), StampedCameraInfo);
+		}
 	}
 
 	TopicsWithPendingRequests.Remove(Topic);

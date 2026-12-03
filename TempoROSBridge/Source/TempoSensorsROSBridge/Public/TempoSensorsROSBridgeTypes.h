@@ -6,7 +6,7 @@
 
 struct FTempoCameraInfo
 {
-	FTempoCameraInfo(const FTempoCameraIntrinsics& IntrinsicsIn, const FTempoLensParameters& LensIn, const FString& FrameIdIn, float TimestampIn)
+	FTempoCameraInfo(const FTempoCameraIntrinsics& IntrinsicsIn, const FTempoLensParameters& LensIn, const FString& FrameIdIn, double TimestampIn)
 		: Intrinsics(IntrinsicsIn), Lens(LensIn), FrameId(FrameIdIn), Timestamp(TimestampIn) {}
 
 	FTempoCameraIntrinsics Intrinsics;
@@ -14,5 +14,6 @@ struct FTempoCameraInfo
 	FTempoLensParameters Lens;
 	// The camera's optical frame, as in the images' headers.
 	FString FrameId;
-	float Timestamp;
+	// The capture time of the image this accompanies, so consumers can pair the two by exact stamp.
+	double Timestamp;
 };

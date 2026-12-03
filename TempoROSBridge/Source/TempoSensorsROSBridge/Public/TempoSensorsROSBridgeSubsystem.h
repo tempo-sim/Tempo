@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "TempoSensorServiceSubsystem.h"
+#include "TempoSensorsROSBridgeTypes.h"
 #include "TempoSensorsROSBridgeSubsystem.generated.h"
 
 UCLASS()
@@ -40,6 +41,10 @@ protected:
 	template <typename MeasurementType>
 	using TTopicResponseDelegates = TMap<FString, TResponseDelegate<MeasurementType>>;
 	TTuple<TTopicResponseDelegates<TempoSensors::ColorImage>, TTopicResponseDelegates<TempoSensors::DepthImage>, TTopicResponseDelegates<TempoSensors::LabelImage>> TopicResponseDelegates;
+
+	// Under MeasurementReceivedMutex: each camera image topic's CameraInfo, refreshed by UpdatePublishers on
+	// the game thread and published with each image, stamped with its capture time, from the decode task.
+	TMap<FString, FTempoCameraInfo> TopicCameraInfos;
 
 	UPROPERTY()
 	class UTempoROSNode* ROSNode;
