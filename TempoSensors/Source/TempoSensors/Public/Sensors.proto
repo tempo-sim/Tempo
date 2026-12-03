@@ -39,6 +39,21 @@ message SetPipelinedRenderingEnabledRequest {
   bool enabled = 1;
 }
 
+message SetMaxCamerasPerViewFamilyRequest {
+  // The most cameras to render as the views of one view family. Cameras of one actor that render a
+  // single view and sit within the maximum grouped camera separation of each other share a family,
+  // so the scene and family setup are done once per family instead of once per camera. 0 or 1:
+  // every camera renders its own family. At most 16.
+  int32 max_cameras = 1;
+}
+
+message SetMaxGroupedCameraSeparationRequest {
+  // The farthest apart, in meters, two cameras of one actor may be to render in one view family.
+  // A family shares one global illumination scene, positioned for one of its cameras, which matches
+  // each camera rendering alone only while the cameras sit close together.
+  double max_separation = 1;
+}
+
 service SensorService {
   rpc GetAvailableSensors(TempoCore.Empty) returns (AvailableSensorsResponse);
 
@@ -55,4 +70,8 @@ service SensorService {
   rpc StreamVideo(TempoSensors.VideoRequest) returns (stream TempoSensors.VideoFrame);
 
   rpc SetPipelinedRenderingEnabled(SetPipelinedRenderingEnabledRequest) returns (TempoCore.Empty);
+
+  rpc SetMaxCamerasPerViewFamily(SetMaxCamerasPerViewFamilyRequest) returns (TempoCore.Empty);
+
+  rpc SetMaxGroupedCameraSeparation(SetMaxGroupedCameraSeparationRequest) returns (TempoCore.Empty);
 }

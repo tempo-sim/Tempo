@@ -11,6 +11,7 @@
 #include "TempoSensors/Camera.pb.h"
 #include "TempoSensors/Lidar.pb.h"
 
+#include "TempoConversion.h"
 #include "TempoCoreSettings.h"
 #include "TempoSensorsSettings.h"
 #include "TempoWorldSettings.h"
@@ -43,6 +44,8 @@ using LidarScanSegment = TempoSensors::LidarScanSegment;
 using VideoRequest = TempoSensors::VideoRequest;
 using VideoFrame = TempoSensors::VideoFrame;
 using SetPipelinedRenderingEnabledRequest = TempoSensors::SetPipelinedRenderingEnabledRequest;
+using SetMaxCamerasPerViewFamilyRequest = TempoSensors::SetMaxCamerasPerViewFamilyRequest;
+using SetMaxGroupedCameraSeparationRequest = TempoSensors::SetMaxGroupedCameraSeparationRequest;
 
 void UTempoSensorServiceSubsystem::RegisterServices(FTempoServer& Server)
 {
@@ -54,7 +57,9 @@ void UTempoSensorServiceSubsystem::RegisterServices(FTempoServer& Server)
 		StreamingRequestHandler(&SensorAsyncService::RequestStreamBoundingBoxes, &UTempoSensorServiceSubsystem::StreamBoundingBoxes),
 		StreamingRequestHandler(&SensorAsyncService::RequestStreamLidarScans, &UTempoSensorServiceSubsystem::StreamLidarScans),
 		StreamingRequestHandler(&SensorAsyncService::RequestStreamVideo, &UTempoSensorServiceSubsystem::StreamVideo),
-		SimpleRequestHandler(&SensorAsyncService::RequestSetPipelinedRenderingEnabled, &UTempoSensorServiceSubsystem::SetPipelinedRenderingEnabled)
+		SimpleRequestHandler(&SensorAsyncService::RequestSetPipelinedRenderingEnabled, &UTempoSensorServiceSubsystem::SetPipelinedRenderingEnabled),
+		SimpleRequestHandler(&SensorAsyncService::RequestSetMaxCamerasPerViewFamily, &UTempoSensorServiceSubsystem::SetMaxCamerasPerViewFamily),
+		SimpleRequestHandler(&SensorAsyncService::RequestSetMaxGroupedCameraSeparation, &UTempoSensorServiceSubsystem::SetMaxGroupedCameraSeparation)
 		);
 }
 
@@ -63,6 +68,35 @@ void UTempoSensorServiceSubsystem::SetPipelinedRenderingEnabled(const SetPipelin
 	// Read fresh at every readback barrier, so this takes effect on the next frame with no
 	// sensor teardown. Measurements already in flight keep whichever policy they were captured under.
 	GetMutableDefault<UTempoSensorsSettings>()->SetPipelinedRendering(Request.enabled());
+
+	ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status_OK);
+}
+
+void UTempoSensorServiceSubsystem::SetMaxCamerasPerViewFamily(const SetMaxCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const
+{
+	if (Request.max_cameras() < 0 || Request.max_cameras() > UTempoSensorsSettings::MaxCamerasPerViewFamilyLimit)
+	{
+		ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+			std::string(TCHAR_TO_UTF8(*FString::Printf(TEXT("max_cameras must be between 0 and %d"), UTempoSensorsSettings::MaxCamerasPerViewFamilyLimit)))));
+		return;
+	}
+
+	// Read at every frame's captures, which regroup the cameras when it has changed.
+	GetMutableDefault<UTempoSensorsSettings>()->SetMaxCamerasPerViewFamily(Request.max_cameras());
+
+	ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status_OK);
+}
+
+void UTempoSensorServiceSubsystem::SetMaxGroupedCameraSeparation(const SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const
+{
+	if (!FMath::IsFinite(Request.max_separation()) || Request.max_separation() < 0.0)
+	{
+		ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "max_separation must be finite and not negative"));
+		return;
+	}
+
+	// Read at every frame's captures, which regroup the cameras when it has changed.
+	GetMutableDefault<UTempoSensorsSettings>()->SetMaxGroupedCameraSeparation(QuantityConverter<M2CM>::Convert(Request.max_separation()));
 
 	ResponseContinuation.ExecuteIfBound(TempoCore::Empty(), grpc::Status_OK);
 }
@@ -163,7 +197,7 @@ void UTempoSensorServiceSubsystem::OnWorldTickEnd(UWorld* World, ELevelTick Tick
 	const int32 MaxViewsPerFamily = GetDefault<UTempoSensorsSettings>()->GetMaxCamerasPerViewFamily();
 	if (MaxViewsPerFamily >= 2 && World->Scene)
 	{
-		RenderCapturesGrouped(World->Scene, Sensors, MaxViewsPerFamily);
+		RenderCapturesGrouped(World->Scene, Sensors, MaxViewsPerFamily, GetDefault<UTempoSensorsSettings>()->GetMaxGroupedCameraSeparation());
 	}
 	else
 	{
@@ -200,12 +234,6 @@ void UTempoSensorServiceSubsystem::OnWorldTickEnd(UWorld* World, ELevelTick Tick
 
 namespace
 {
-	// Cameras farther apart than this are not grouped, even on one actor. A family shares one Lumen
-	// scene, positioned and updated for its first view (one view origin for families of more than
-	// two views), and other per-family state placed from the first view; that is only equivalent to
-	// each camera rendering alone when the cameras sit close together, as on one vehicle or rig.
-	constexpr double MaxGroupedCameraSeparation = 1000.0;
-
 	// Slots in a family's atlas are this far apart in both directions (beyond the view size plus a
 	// guard band). Several engine shaders seed blue noise, which repeats every 128 pixels, with the
 	// absolute position in the scene textures; with strides that are multiples of 128 every view of
@@ -241,7 +269,7 @@ namespace
 	}
 }
 
-bool UTempoSensorServiceSubsystem::CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared)
+bool UTempoSensorServiceSubsystem::CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared, double MaxSeparation)
 {
 	// Family-wide settings must agree; per-view ones (pose, projection, post-process, view state,
 	// view owner, hidden lists, LOD and view distance) may differ.
@@ -260,7 +288,7 @@ bool UTempoSensorServiceSubsystem::CanShareFamily(UTempoCamera* Primary, UTempoC
 		&& Primary->bUseRayTracingIfEnabled == Camera->bUseRayTracingIfEnabled
 		&& Primary->SceneViewExtensions.IsEmpty() && Camera->SceneViewExtensions.IsEmpty()
 		&& !Primary->IsUnlit() && !Camera->IsUnlit()
-		&& FVector::Dist(Primary->GetComponentLocation(), Camera->GetComponentLocation()) <= MaxGroupedCameraSeparation;
+		&& FVector::Dist(Primary->GetComponentLocation(), Camera->GetComponentLocation()) <= MaxSeparation;
 }
 
 UTextureRenderTarget2D* UTempoSensorServiceSubsystem::GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size)
@@ -409,13 +437,14 @@ void UTempoSensorServiceSubsystem::PruneCameraGroups()
 	}
 }
 
-void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews)
+void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews, double MaxSeparation)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(TempoSensorsRenderCapturesGrouped);
-	if (MaxViews != LastMaxViews)
+	if (MaxViews != LastMaxViews || MaxSeparation != LastMaxSeparation)
 	{
-		// How many cameras a group takes depends on the family size.
+		// Which cameras a group takes depends on the family size and on how far apart they may be.
 		LastMaxViews = MaxViews;
+		LastMaxSeparation = MaxSeparation;
 		ResetCameraGroups();
 	}
 	PruneCameraGroups();
@@ -446,7 +475,7 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 			{
 				const UTempoCamera* First = Newest->First.Get();
 				if (FMath::CountBits(Newest->UsedSlots) < MaxViews && First
-					&& FVector::Dist(First->GetComponentLocation(), Camera->GetComponentLocation()) <= MaxGroupedCameraSeparation)
+					&& FVector::Dist(First->GetComponentLocation(), Camera->GetComponentLocation()) <= MaxSeparation)
 				{
 					GroupId = NewestId;
 				}
@@ -513,12 +542,12 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 			continue;
 		}
 		Rendered.Add(Slot->Group);
-		RenderFamily(Scene, Slot->Group, *Family, MinViews);
+		RenderFamily(Scene, Slot->Group, *Family, MinViews, MaxSeparation);
 		EnqueueReadbackPoll(Sensors);
 	}
 }
 
-void UTempoSensorServiceSubsystem::RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews)
+void UTempoSensorServiceSubsystem::RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews, double MaxSeparation)
 {
 	struct FMember
 	{
@@ -537,7 +566,7 @@ void UTempoSensorServiceSubsystem::RenderFamily(FSceneInterface* Scene, int32 Gr
 		{
 			continue;
 		}
-		if (!Members.IsEmpty() && !CanShareFamily(Members[0].Camera, Camera, *Members[0].Prepared, *Prepared))
+		if (!Members.IsEmpty() && !CanShareFamily(Members[0].Camera, Camera, *Members[0].Prepared, *Prepared, MaxSeparation))
 		{
 			// Renders alone, as it would without grouping.
 			SetLumenSceneOwner(Camera, nullptr);

@@ -40,6 +40,8 @@ namespace TempoSensors
 	class VideoRequest;
 	class VideoFrame;
 	class SetPipelinedRenderingEnabledRequest;
+	class SetMaxCamerasPerViewFamilyRequest;
+	class SetMaxGroupedCameraSeparationRequest;
 }
 
 UCLASS()
@@ -76,6 +78,10 @@ public:
 
 	void SetPipelinedRenderingEnabled(const TempoSensors::SetPipelinedRenderingEnabledRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
+	void SetMaxCamerasPerViewFamily(const TempoSensors::SetMaxCamerasPerViewFamilyRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
+
+	void SetMaxGroupedCameraSeparation(const TempoSensors::SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
+
 protected:
 	void OnRenderFrameCompleted() const;
 
@@ -109,13 +115,14 @@ protected:
 	template <typename RequestType, typename ResponseType>
 	void RequestImages(const RequestType& Request, const TResponseDelegate<ResponseType>& ResponseContinuation) const;
 
-	// Renders the fast-path cameras of an actor that sit close together as the views of shared view
-	// families of up to MaxViews views (UTempoSensorsSettings::MaxCamerasPerViewFamily), each view
-	// copied back to its camera's target; every other capture renders as it always has.
-	void RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews);
+	// Renders the fast-path cameras of an actor that sit within MaxSeparation of each other
+	// (UTempoSensorsSettings::MaxGroupedCameraSeparation) as the views of shared view families of up
+	// to MaxViews views (UTempoSensorsSettings::MaxCamerasPerViewFamily), each view copied back to
+	// its camera's target; every other capture renders as it always has.
+	void RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews, double MaxSeparation);
 	// Renders the cameras as one family, or each alone when fewer than MinViews of them can share one.
-	void RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews);
-	static bool CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared);
+	void RenderFamily(FSceneInterface* Scene, int32 GroupId, TConstArrayView<UTempoCamera*> Cameras, int32 MinViews, double MaxSeparation);
+	static bool CanShareFamily(UTempoCamera* Primary, UTempoCamera* Camera, const FTempoCameraPreparedCapture& PrimaryPrepared, const FTempoCameraPreparedCapture& Prepared, double MaxSeparation);
 	UTextureRenderTarget2D* GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size);
 	// Makes Camera's views trace Owner's Lumen scene (nullptr: their own).
 	void SetLumenSceneOwner(UTempoCamera* Camera, FSceneViewStateInterface* Owner);
@@ -146,6 +153,7 @@ protected:
 	};
 	TMap<TWeakObjectPtr<UTempoCamera>, FGroupSlot> GroupSlots;
 	int32 LastMaxViews = -1;
+	double LastMaxSeparation = -1.0;
 
 	UPROPERTY(Transient)
 	TMap<int32, TObjectPtr<UTextureRenderTarget2D>> GroupAtlases;

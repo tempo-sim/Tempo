@@ -69,7 +69,11 @@ public:
 	void SetPipelinedRendering(bool bPipelinedRenderingIn);
 	bool GetLimitGPUFramesInFlight() const { return bLimitGPUFramesInFlight; }
 	int32 GetMaxGPUFramesInFlight() const { return MaxGPUFramesInFlight; }
+	static constexpr int32 MaxCamerasPerViewFamilyLimit = 16;
 	int32 GetMaxCamerasPerViewFamily() const { return MaxCamerasPerViewFamily; }
+	void SetMaxCamerasPerViewFamily(int32 MaxCamerasPerViewFamilyIn);
+	double GetMaxGroupedCameraSeparation() const { return MaxGroupedCameraSeparation; }
+	void SetMaxGroupedCameraSeparation(double MaxGroupedCameraSeparationIn);
 	FTempoSensorsLabelSettingsChanged TempoSensorsLabelSettingsChangedEvent;
 	FTempoSensorsLabelOverridesChanged TempoSensorsLabelOverridesChangedEvent;
 
@@ -229,7 +233,8 @@ private:
 	UPROPERTY(EditAnywhere, Config, Category="Advanced")
 	bool bPipelinedRendering = false;
 
-	// Render the single-view cameras of one actor that sit close together (within 10 m) as the views of
+	// Render the single-view cameras of one actor that sit close together (within
+	// MaxGroupedCameraSeparation) as the views of
 	// one view family of up to this many cameras, so the scene and family setup (scene update, ray
 	// tracing scene, shadow maps, Lumen scene) are done once per family instead of once per camera.
 	// 0 (default): every camera renders its own family. A family's views other than the first can
@@ -239,6 +244,14 @@ private:
 	// UTempoSensorServiceSubsystem's GetMinViewsPerFamily).
 	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=(ClampMin=0, ClampMax=16, UIMin=0, UIMax=16))
 	int32 MaxCamerasPerViewFamily = 0;
+
+	// Cameras farther apart than this, in centimeters, are not rendered in one view family
+	// (MaxCamerasPerViewFamily), even on one actor. A family shares one Lumen scene, positioned and
+	// updated for its first view (one view origin for families of more than two views), and other
+	// per-family state placed from the first view; that is only equivalent to each camera rendering
+	// alone when the cameras sit close together, as on one vehicle or rig.
+	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=(ClampMin=0, UIMin=0, Units="cm"))
+	double MaxGroupedCameraSeparation = 1000.0;
 
 	// Whether to cap how many render-thread frames the GPU may fall behind. A windowed process gets
 	// this cap from the viewport present; one rendering off-screen has no present and so no cap, and
