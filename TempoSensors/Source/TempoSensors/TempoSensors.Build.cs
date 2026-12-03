@@ -25,6 +25,10 @@ public class TempoSensors : TempoModuleRules
 				"Engine",
 				// Tempo
 				"TempoCore",
+				// Global shaders (motion vector rewarp, lidar participating media). Separate module so
+				// they load at PostConfigInit. Public because TempoMultiViewCapture.h, which TempoCamera.h
+				// includes, exposes its types.
+				"TempoSensorsShaders",
 			}
 		);
 
@@ -47,8 +51,6 @@ public class TempoSensors : TempoModuleRules
 				// (NVENC, VTCodecs, AMF, WMF) are loaded via TempoSensors.uplugin's plugin list.
 				"AVCodecsCore",
 				"AVCodecsCoreRHI",
-				// Global shaders (motion vector rewarp). Separate module so they load at PostConfigInit.
-				"TempoSensorsShaders",
 			}
 		);
 	}

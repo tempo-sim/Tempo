@@ -135,6 +135,18 @@ void UTempoSensorsSettings::SetPipelinedRendering(bool bPipelinedRenderingIn)
 	bPipelinedRendering = bPipelinedRenderingIn;
 }
 
+void UTempoSensorsSettings::SetMaxCamerasPerViewFamily(int32 MaxCamerasPerViewFamilyIn)
+{
+	// Read at every frame's captures, so no listeners to notify.
+	MaxCamerasPerViewFamily = FMath::Clamp(MaxCamerasPerViewFamilyIn, 0, MaxCamerasPerViewFamilyLimit);
+}
+
+void UTempoSensorsSettings::SetMaxGroupedCameraSeparation(double MaxGroupedCameraSeparationIn)
+{
+	// Read at every frame's captures, so no listeners to notify.
+	MaxGroupedCameraSeparation = FMath::Max(MaxGroupedCameraSeparationIn, 0.0);
+}
+
 #if WITH_EDITOR
 FText UTempoSensorsSettings::GetSectionText() const
 {
