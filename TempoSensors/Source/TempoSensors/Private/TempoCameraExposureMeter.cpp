@@ -27,11 +27,6 @@ FTempoCameraExposureMeter::~FTempoCameraExposureMeter()
 
 void FTempoCameraExposureMeter::Enqueue(FTextureRenderTargetResource* Target, int64 CaptureId, float AppliedBias, double CaptureTime, const FSettings& Settings)
 {
-	if (!Target)
-	{
-		return;
-	}
-
 	FMeasurement Measurement;
 	Measurement.CaptureId = CaptureId;
 	Measurement.AppliedBias = AppliedBias;
@@ -42,8 +37,10 @@ void FTempoCameraExposureMeter::Enqueue(FTextureRenderTargetResource* Target, in
 		{
 			Self->ReadBack_RenderThread(RHICmdList, Measurement.CaptureId - 1, Measurement.CaptureId);
 
-			FRHITexture* TargetTexture = Target->GetRenderTargetTexture();
-			if (!TargetTexture || Self->Pending.Num() >= MaxPending)
+			// Even with nothing to meter, the read back above keeps the next capture's ConsumeThrough
+			// from having to wait for it.
+			FRHITexture* TargetTexture = Target ? Target->GetRenderTargetTexture() : nullptr;
+			if (!TargetTexture)
 			{
 				return;
 			}
@@ -66,7 +63,7 @@ void FTempoCameraExposureMeter::Enqueue(FTextureRenderTargetResource* Target, in
 			AddEnqueueCopyPass(GraphBuilder, Readback, Histogram, TempoExposureHistogramSize * sizeof(uint32));
 			GraphBuilder.Execute();
 
-			Self->Pending.Add({ Readback, Measurement, Settings });
+			Self->Pending.Add({ Readback, Measurement, Settings, GFrameCounterRenderThread });
 		});
 }
 
@@ -83,9 +80,16 @@ void FTempoCameraExposureMeter::ReadBack_RenderThread(FRHICommandListImmediate& 
 		}
 		if (!Entry.Readback->IsReady())
 		{
-			// Usually already done on the GPU (the capture rendered a capture period ago); polling
-			// alone may not see it until the RHI next processes completed work.
 			TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraExposureMeterWait);
+			// A fence wait doesn't submit. An entry queued in an earlier frame was submitted at that
+			// frame's end, and is usually already done on the GPU; polling alone may not see it until
+			// the RHI next processes completed work. One queued in this frame (a camera metered twice
+			// in a frame) may still be in this thread's command list, where waiting on it would hang.
+			if (!ensureMsgf(Entry.EnqueuedFrame != GFrameCounterRenderThread,
+				TEXT("Exposure meter: capture %lld read back in the frame that metered it."), Entry.Measurement.CaptureId))
+			{
+				RHICmdList.SubmitAndBlockUntilGPUIdle();
+			}
 			Entry.Readback->Wait(RHICmdList, FRHIGPUMask::All());
 		}
 		const uint32* Histogram = static_cast<const uint32*>(Entry.Readback->Lock(TempoExposureHistogramSize * sizeof(uint32)));
@@ -108,7 +112,7 @@ void FTempoCameraExposureMeter::ReadBack_RenderThread(FRHICommandListImmediate& 
 	}
 }
 
-void FTempoCameraExposureMeter::ConsumeThrough(int64 CaptureId, TArray<FMeasurement>& Out)
+void FTempoCameraExposureMeter::ConsumeThrough(int64 CaptureId, int64 NewestCaptureId, TArray<FMeasurement>& Out)
 {
 	check(IsInGameThread());
 	if (ReadBackThroughCaptureId.load() < CaptureId)
@@ -116,9 +120,9 @@ void FTempoCameraExposureMeter::ConsumeThrough(int64 CaptureId, TArray<FMeasurem
 		// The render thread hasn't metered the capture after CaptureId yet; read back through it now.
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraExposureMeterConsumeWait);
 		ENQUEUE_RENDER_COMMAND(TempoCameraExposureMeterReadBack)(
-			[Self = AsShared(), CaptureId](FRHICommandListImmediate& RHICmdList)
+			[Self = AsShared(), CaptureId, NewestCaptureId](FRHICommandListImmediate& RHICmdList)
 			{
-				Self->ReadBack_RenderThread(RHICmdList, CaptureId, CaptureId);
+				Self->ReadBack_RenderThread(RHICmdList, CaptureId, NewestCaptureId);
 			});
 		FRenderCommandFence Fence;
 		Fence.BeginFence();
@@ -126,14 +130,20 @@ void FTempoCameraExposureMeter::ConsumeThrough(int64 CaptureId, TArray<FMeasurem
 	}
 
 	FScopeLock Lock(&CompletedLock);
-	int32 Num = 0;
-	while (Num < Completed.Num() && Completed[Num].CaptureId <= CaptureId)
-	{
-		++Num;
-	}
+	const int32 Num = NumThrough(Completed, CaptureId);
 	Out.Reset();
 	Out.Append(Completed.GetData(), Num);
 	Completed.RemoveAt(0, Num, EAllowShrinking::No);
+}
+
+int32 FTempoCameraExposureMeter::NumThrough(TConstArrayView<FMeasurement> Measurements, int64 CaptureId)
+{
+	int32 Num = 0;
+	while (Num < Measurements.Num() && Measurements[Num].CaptureId <= CaptureId)
+	{
+		++Num;
+	}
+	return Num;
 }
 
 bool FTempoCameraExposureMeter::AverageLuminance(const uint32* Histogram, const FSettings& Settings, float& OutLuminance)

@@ -2959,11 +2959,14 @@ void UTempoCamera::UpdateSharedExposure(bool bSingleTileFastPath, FTempoCameraTi
 		return;
 	}
 
-	// Every reading through the capture before the newest one metered. The newest, the previous
-	// capture, is metered behind its render and could only be had by waiting for the GPU to finish
-	// that; taking it whenever it happened to be done made the exposure depend on GPU timing.
+	// Every reading through the capture before the newest one metered, so a capture is exposed from
+	// the readings of the captures two and more before it (the first two take the bias the controller
+	// starts at); taking whatever happened to be read back made the exposure depend on GPU timing.
+	// The newest reading, the previous capture's, is not waited for: it is metered behind that
+	// capture's render. This can still wait for the render thread to meter the previous capture, which
+	// reads back the one before it.
 	TArray<FTempoCameraExposureMeter::FMeasurement> Measurements;
-	ExposureMeter->ConsumeThrough(ExposureMeterCaptureId - 1, Measurements);
+	ExposureMeter->ConsumeThrough(ExposureMeterCaptureId - 1, ExposureMeterCaptureId, Measurements);
 
 	// GetEyeAdaptationParameters + EyeAdaptationCommon: clamp the metered luminance to the configured
 	// range, adapt toward it, and expose so that it lands on middle grey times the compensation.
