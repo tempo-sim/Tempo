@@ -107,7 +107,8 @@ struct TImplicitToROSConverter<TempoSensors::ColorImage>: TToROSConverter<sensor
 		ToValue.data.assign(TempoValue.data().begin(), TempoValue.data().end());
 		ToValue.width = TempoValue.width_px();
 		ToValue.height = TempoValue.height_px();
-		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor();
+		// The optical frame (REP 103: z forward, x right, y down), which the bridge publishes below the sensor's.
+		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor() + "/optical";
 		ToValue.header.stamp.sec = static_cast<int>(TempoValue.header().capture_time_s());
 		ToValue.header.stamp.nanosec = 1e9 * (TempoValue.header().capture_time_s() - static_cast<int>(TempoValue.header().capture_time_s()));
 		ToValue.step = TempoValue.width_px() * 3;
@@ -126,7 +127,8 @@ struct TImplicitToROSConverter<TempoSensors::DepthImage>: TToROSConverter<sensor
 		ToValue.data.assign(TempoValue.depths_m().begin(), TempoValue.depths_m().end());
 		ToValue.width = TempoValue.width_px();
 		ToValue.height = TempoValue.height_px();
-		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor();
+		// The optical frame (REP 103: z forward, x right, y down), which the bridge publishes below the sensor's.
+		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor() + "/optical";
 		ToValue.header.stamp.sec = static_cast<int>(TempoValue.header().capture_time_s());
 		ToValue.header.stamp.nanosec = 1e9 * (TempoValue.header().capture_time_s() - static_cast<int>(TempoValue.header().capture_time_s()));
 		ToValue.step = TempoValue.width_px() * 4;
@@ -144,7 +146,8 @@ struct TImplicitToROSConverter<TempoSensors::LabelImage>: TToROSConverter<sensor
 		ToValue.data.assign(TempoValue.data().begin(), TempoValue.data().end());
 		ToValue.width = TempoValue.width_px();
 		ToValue.height = TempoValue.height_px();
-		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor();
+		// The optical frame (REP 103: z forward, x right, y down), which the bridge publishes below the sensor's.
+		ToValue.header.frame_id = TempoValue.header().owner() + "/" + TempoValue.header().sensor() + "/optical";
 		ToValue.header.stamp.sec = static_cast<int>(TempoValue.header().capture_time_s());
 		ToValue.header.stamp.nanosec = 1e9 * (TempoValue.header().capture_time_s() - static_cast<int>(TempoValue.header().capture_time_s()));
 		ToValue.step = TempoValue.width_px();
@@ -183,8 +186,45 @@ struct TImplicitToROSConverter<FTempoCameraInfo>: TToROSConverter<sensor_msgs::m
 						  0.0, Fy, Cy, 0.0,
 						  0.0, 0.0, 1.0, 0.0};
 
-		ToValue.distortion_model = "plumb_bob";
-		ToValue.d = {0.0, 0.0, 0.0, 0.0, 0.0};
+		// The distortion models of image_geometry. Tempo's Brown-Conrady and Rational are radial only,
+		// so their tangential coefficients (p1, p2) are zero.
+		const FTempoLensParameters& Lens = TempoValue.Lens;
+		switch (Lens.LensModel)
+		{
+			case ETempoLensModel::BrownConrady:
+			{
+				ToValue.distortion_model = "plumb_bob";
+				ToValue.d = {Lens.K1, Lens.K2, 0.0, 0.0, Lens.K3};
+				break;
+			}
+			case ETempoLensModel::Rational:
+			{
+				ToValue.distortion_model = "rational_polynomial";
+				ToValue.d = {Lens.K1, Lens.K2, 0.0, 0.0, Lens.K3, Lens.K4, Lens.K5, Lens.K6};
+				break;
+			}
+			case ETempoLensModel::KannalaBrandt:
+			{
+				// Same polynomial: theta_d = theta * (1 + K1 theta^2 + K2 theta^4 + K3 theta^6 + K4 theta^8).
+				ToValue.distortion_model = "equidistant";
+				ToValue.d = {Lens.K1, Lens.K2, Lens.K3, Lens.K4};
+				break;
+			}
+			case ETempoLensModel::DoubleSphere:
+			{
+				// No ROS model; named for clients that know it (image_geometry does not).
+				ToValue.distortion_model = "double_sphere";
+				ToValue.d = {Lens.Xi, Lens.Alpha};
+				break;
+			}
+			case ETempoLensModel::Pinhole:
+			default:
+			{
+				ToValue.distortion_model = "plumb_bob";
+				ToValue.d = {0.0, 0.0, 0.0, 0.0, 0.0};
+				break;
+			}
+		}
 		return ToValue;
 	}
 };
