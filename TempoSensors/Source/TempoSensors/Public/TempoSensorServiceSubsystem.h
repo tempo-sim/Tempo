@@ -170,6 +170,8 @@ protected:
 		int32 Slot = 0;
 	};
 	TMap<TWeakObjectPtr<UTempoCamera>, FGroupSlot> GroupSlots;
+	// The cameras a line was logged for saying why they are in no group.
+	TSet<TWeakObjectPtr<UTempoCamera>> LoggedUngroupedCameras;
 	int32 LastMaxViews = -1;
 	int32 LastMaxTiledCameras = -1;
 	double LastMaxSeparation = -1.0;

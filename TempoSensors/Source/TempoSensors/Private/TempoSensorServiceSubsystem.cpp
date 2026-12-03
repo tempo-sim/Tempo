@@ -535,6 +535,7 @@ void UTempoSensorServiceSubsystem::ResetCameraGroups()
 	GroupSlots.Reset();
 	Groups.Reset();
 	GroupAtlases.Reset();
+	LoggedUngroupedCameras.Reset();
 	ResetLumenSceneOwners();
 }
 
@@ -650,6 +651,8 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 		LastMaxTiledCameras = MaxTiledCameras;
 		LastMaxSeparation = MaxSeparation;
 		ResetCameraGroups();
+		UE_LOG(LogTempoSensors, Display, TEXT("Camera grouping: on for the cameras of one actor within %.2f m of each other, up to %d single-view cameras per family (MaxCamerasPerViewFamily) and %d multi-tile cameras per family (MaxTiledCamerasPerViewFamily); under 2 is off"),
+			MaxSeparation / 100.0, MaxViews, MaxTiledCameras);
 	}
 	// A camera that switched between the single-tile and the multi-tile path since it was grouped
 	// gives up its slot, and joins a group of its new kind below.
@@ -682,8 +685,17 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 		const int32 MaxSlots = bTiled ? MaxTiledCameras : MaxViews;
 		if (MaxSlots < 2 || (bTiled && !Camera->GetTilesTextureTarget()))
 		{
+			bool bAlreadyLogged = false;
+			LoggedUngroupedCameras.Add(Camera, &bAlreadyLogged);
+			if (!bAlreadyLogged)
+			{
+				UE_LOG(LogTempoSensors, Display, TEXT("Camera grouping: %s of %s renders alone: it is a %s camera and %s"),
+					*Camera->GetSensorName(), *GetNameSafe(Camera->GetOwner()), bTiled ? TEXT("multi-tile") : TEXT("single-view"),
+					MaxSlots >= 2 ? TEXT("has no tile atlas yet") : bTiled ? TEXT("MaxTiledCamerasPerViewFamily is under 2") : TEXT("MaxCamerasPerViewFamily is under 2"));
+			}
 			continue;
 		}
+		LoggedUngroupedCameras.Remove(Camera);
 		if (!GroupSlots.Contains(Camera))
 		{
 			int32 NewestId = INDEX_NONE;
