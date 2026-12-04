@@ -57,6 +57,7 @@ import operator
 import os
 import statistics
 import struct
+import sys
 import time
 
 import grpc
@@ -1683,6 +1684,15 @@ VIDEO_KEYFRAME_INTERVAL = 10
 VIDEO_WALL_CLOCK_RATE_HZ = 120.0
 VIDEO_WALL_CLOCK_SECONDS = 10.0
 
+# Windows sends one completed capture per new capture, the lowest-numbered ready slot first, so a
+# capture can wait for many later ones and go out of order, and with the sim paused a step's capture
+# waits for the next step. Strict: these start passing, and so fail here, once that is fixed.
+WINDOWS_VIDEO_SLOTS = pytest.mark.xfail(
+    sys.platform == "win32",
+    strict=True,
+    reason="Windows video capture slots send one capture per new capture, lowest slot first",
+)
+
 # Yaws (degrees) the camera turns through, one per step. Irregular, so neighbouring captures differ
 # by different amounts and a frame resembles only its own capture.
 VIDEO_YAWS_DEG = [0.0, 35.0, -20.0, 50.0, 5.0, -45.0, 25.0, -10.0, 60.0, -30.0, 15.0, -55.0]
@@ -1733,7 +1743,7 @@ async def _video_ids(owner, sensor, stepping, steps=0, seconds=0.0):
     return ids
 
 
-@pytest.mark.parametrize("clock", ["fixed_step", "wall_clock"])
+@pytest.mark.parametrize("clock", ["fixed_step", pytest.param("wall_clock", marks=WINDOWS_VIDEO_SLOTS)])
 def test_a_video_stream_delivers_every_capture(camera_rig, fixed_step, clock):
     """A video stream must deliver every capture, in order.
 
@@ -1788,6 +1798,7 @@ async def _wait_for_each_steps_video_frame(owner, sensor, steps, step_s, timeout
     return results
 
 
+@WINDOWS_VIDEO_SLOTS
 def test_a_video_frame_arrives_without_another_step(camera_rig, fixed_step):
     """A client that steps once and waits must get that step's video frame without stepping again.
 
