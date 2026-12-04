@@ -24,7 +24,7 @@ struct FTempoEncodedVideoPacket
 //   1. Configure(...) opens (or reconfigures) the encoder for a given size/codec/bitrate/KFI/profile.
 //   2. EncodeRenderTarget_RenderThread(...) is called from the camera's render-thread hook with the
 //      camera's final texture target. Forces an IDR every KeyframeInterval frames.
-//   3. DrainPackets(...) is called from the game thread to pull encoded packets out.
+//   3. DequeuePacket(...) is called from the game thread to take encoded packets out, oldest first.
 //   4. Close() tears the encoder down (e.g. when no streamers are subscribed for a while).
 //
 // Lossy and not bit-deterministic across runs — the shared instance broadcasts the same encoded
@@ -66,6 +66,9 @@ public:
 	// Render-thread entry point for a render frame without a new capture. Sends the captures that are
 	// waiting for their copies to complete (Linux), so a capture is not held until the next one.
 	void SendCompletedCaptures_RenderThread();
+
+	// Game-thread. Takes the oldest completed packet, leaving the rest queued. False when there is none.
+	bool DequeuePacket(FTempoEncodedVideoPacket& OutPacket);
 
 	// Game-thread drain. Moves all completed packets out of the internal queue.
 	void DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets);

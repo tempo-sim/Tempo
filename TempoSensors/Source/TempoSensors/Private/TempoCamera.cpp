@@ -1011,12 +1011,12 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 		}
 	}
 
-	// Drain encoded video packets and broadcast the most recent to every currently-pending
-	// VideoRequest. The gRPC layer re-queues a fresh request per stream client after each response,
-	// so emptying the pending list after the broadcast is correct. The encoder concatenates an
-	// entire access unit into one packet, so in steady state DrainPackets yields exactly one entry;
-	// older entries are stale (only happens under game-thread backlog) and dropping them is
-	// preferable to firing each subscriber's ResponseContinuation multiple times.
+	// Take the oldest encoded video packet and broadcast it to every currently-pending VideoRequest.
+	// The gRPC layer re-queues a fresh request per stream client after each response, so emptying the
+	// pending list after the broadcast is correct. The encoder concatenates an entire access unit into
+	// one packet, so each packet is one capture. Two can complete within one game tick (a capture can
+	// be sent on a render frame of its own, once its copy completes), so the rest stay queued for the
+	// next requests: a decoder needs every frame, and one dropped breaks the frames after it.
 	// Runs on the game thread, as does RequestMeasurement (the only writer of these), so the reads
 	// of VideoEncoder and PendingVideoRequests here need no lock — only the render thread's
 	// OnRenderCompleted does (it takes VideoStateMutex to snapshot them).
@@ -1070,11 +1070,9 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 
 	if (VideoEncoder.IsValid() && !PendingVideoRequests.IsEmpty())
 	{
-		TArray<FTempoEncodedVideoPacket> Packets;
-		VideoEncoder->DrainPackets(Packets);
-		if (!Packets.IsEmpty())
+		FTempoEncodedVideoPacket Packet;
+		if (VideoEncoder->DequeuePacket(Packet))
 		{
-			const FTempoEncodedVideoPacket& Packet = Packets.Last();
 			TempoSensors::VideoFrame Frame;
 			Frame.set_width(Packet.Width);
 			Frame.set_height(Packet.Height);
