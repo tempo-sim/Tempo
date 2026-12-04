@@ -59,6 +59,7 @@ import statistics
 import struct
 import time
 
+import grpc
 import pytest
 
 import tempo_sim.tempo_core as tc
@@ -1664,3 +1665,236 @@ def test_reloading_the_level_with_streams_open_leaves_the_sim_serving(readback_l
             _pipelined(False)
         except Exception:
             pass
+
+
+# ------------------------------------------------------------------------------------------------
+# Video. Each VideoFrame is one capture's encoded access unit, labelled with that capture's sequence
+# id and time. A decoder needs every one: a frame lost takes the frames that reference it with it,
+# up to the next key frame.
+# ------------------------------------------------------------------------------------------------
+
+# How a machine without a hardware H.264 encoder answers a video request.
+NO_VIDEO_ENCODER_CODES = (grpc.StatusCode.UNIMPLEMENTED, grpc.StatusCode.FAILED_PRECONDITION)
+
+# Short, so the stream reaches a key frame, and so a decodable frame, soon after it opens.
+VIDEO_KEYFRAME_INTERVAL = 10
+
+# A rate above the frame rate, so the camera captures on (nearly) every rendered frame.
+VIDEO_WALL_CLOCK_RATE_HZ = 120.0
+VIDEO_WALL_CLOCK_SECONDS = 10.0
+
+# Yaws (degrees) the camera turns through, one per step. Irregular, so neighbouring captures differ
+# by different amounts and a frame resembles only its own capture.
+VIDEO_YAWS_DEG = [0.0, 35.0, -20.0, 50.0, 5.0, -45.0, 25.0, -10.0, 60.0, -30.0, 15.0, -55.0]
+
+
+def _run_video(coroutine):
+    """asyncio.run(coroutine), skipping the test on a machine that cannot encode video."""
+    try:
+        return asyncio.run(coroutine)
+    except grpc.aio.AioRpcError as error:
+        if error.code() in NO_VIDEO_ENCODER_CODES:
+            pytest.skip(f"this machine cannot encode video: {error.details()}")
+        raise
+
+
+def _raise_if_ended(consumer):
+    """Surface a stream's error (an encoder that could not open, say) instead of reporting no frames."""
+    if consumer.done() and not consumer.cancelled() and consumer.exception() is not None:
+        raise consumer.exception()
+
+
+async def _video_ids(owner, sensor, stepping, steps=0, seconds=0.0):
+    """Read a video stream continuously, either while stepping back to back or while the sim plays,
+    and return the sequence ids it delivered."""
+    stream = ts.stream_video(owner=owner, sensor=sensor, keyframe_interval=VIDEO_KEYFRAME_INTERVAL).__aiter__()
+    ids = []
+
+    async def consume():
+        async for frame in stream:
+            ids.append(frame.header.sequence_id)
+
+    consumer = asyncio.ensure_future(consume())
+    try:
+        await asyncio.sleep(0.05)
+        if stepping:
+            for _ in range(steps):
+                await tc.step()
+                _raise_if_ended(consumer)
+            # The last captures are encoded in the frames after they were taken.
+            for _ in range(3):
+                await asyncio.sleep(0.05)
+                await tc.step()
+        else:
+            await asyncio.sleep(seconds)
+        _raise_if_ended(consumer)
+    finally:
+        await _close(stream, consumer)
+    return ids
+
+
+@pytest.mark.parametrize("clock", ["fixed_step", "wall_clock"])
+def test_a_video_stream_delivers_every_capture(camera_rig, fixed_step, clock):
+    """A video stream must deliver every capture, in order.
+
+    On the wall clock the camera captures on nearly every rendered frame here, and the encoder can
+    finish a capture on a frame of its own, so two captures can complete within one game tick. Both
+    have to reach the stream."""
+    owner, sensor = camera_rig
+    if clock == "wall_clock":
+        with _Rates([(owner, sensor)], VIDEO_WALL_CLOCK_RATE_HZ):
+            tc.set_time_mode(time_mode=Time.TM_WALL_CLOCK)
+            tc.play()
+            ids = _run_video(_video_ids(owner, sensor, stepping=False, seconds=VIDEO_WALL_CLOCK_SECONDS))
+    else:
+        with _Rates([(owner, sensor)], float(fixed_step)):
+            ids = _run_video(_video_ids(owner, sensor, stepping=True, steps=40))
+
+    _assert_no_capture_dropped(f"video ({clock})", ids)
+
+
+async def _wait_for_each_steps_video_frame(owner, sensor, steps, step_s, timeout_s):
+    """Step once at a time, and after each step wait (without stepping again) for the video frame of
+    that step's capture. Return, per step, the step's sim time and the capture times that had arrived
+    by the deadline."""
+    stream = ts.stream_video(owner=owner, sensor=sensor, keyframe_interval=VIDEO_KEYFRAME_INTERVAL).__aiter__()
+    capture_times = []
+
+    async def consume():
+        async for frame in stream:
+            capture_times.append(frame.header.capture_time_s)
+
+    def arrived(sim_time):
+        return any(abs(t - sim_time) < step_s / 2 for t in capture_times)
+
+    consumer = asyncio.ensure_future(consume())
+    results = []
+    try:
+        await asyncio.sleep(0.05)
+        # The first steps open the encoder.
+        for _ in range(3):
+            await tc.step()
+            await asyncio.sleep(0.2)
+        for _ in range(steps):
+            await tc.step()
+            sim_time = (await tc.get_sim_time()).sim_time
+            deadline = time.monotonic() + timeout_s
+            while not arrived(sim_time) and time.monotonic() < deadline:
+                _raise_if_ended(consumer)
+                await asyncio.sleep(0.01)
+            results.append((sim_time, arrived(sim_time), [round(t, 3) for t in capture_times[-3:]]))
+    finally:
+        await _close(stream, consumer)
+    return results
+
+
+def test_a_video_frame_arrives_without_another_step(camera_rig, fixed_step):
+    """A client that steps once and waits must get that step's video frame without stepping again.
+
+    An encoder that sends a capture only once its copy has completed must not hold it for the next
+    capture: with the sim paused there is none."""
+    owner, sensor = camera_rig
+    step_s = 1.0 / fixed_step
+    with _Rates([(owner, sensor)], float(fixed_step)):
+        results = _run_video(_wait_for_each_steps_video_frame(owner, sensor, steps=8, step_s=step_s, timeout_s=3.0))
+
+    missing = [(round(sim_time, 3), latest) for sim_time, ok, latest in results if not ok]
+    assert not missing, (
+        "(step's sim time, latest capture times received) for steps whose own video frame did not arrive "
+        f"within 3 s without another step: {missing}"
+    )
+
+
+async def _color_and_video_while_turning(owner, sensor, steps, step_s):
+    """Turn the camera to a new yaw before each step, and collect each step's ColorImage and
+    VideoFrame. Returns ({sequence id: color image}, [video frames in arrival order])."""
+    color_stream = ts.stream_color_images(owner=owner, sensor=sensor).__aiter__()
+    video_stream = ts.stream_video(owner=owner, sensor=sensor, keyframe_interval=VIDEO_KEYFRAME_INTERVAL).__aiter__()
+    colors = {}
+    videos = []
+
+    async def consume_color():
+        async for image in color_stream:
+            colors[image.header.sequence_id] = image
+
+    async def consume_video():
+        async for frame in video_stream:
+            videos.append(frame)
+
+    consumers = [asyncio.ensure_future(consume_color()), asyncio.ensure_future(consume_video())]
+    try:
+        await asyncio.sleep(0.05)
+        for index in range(steps):
+            yaw = math.radians(VIDEO_YAWS_DEG[index % len(VIDEO_YAWS_DEG)])
+            await tw.set_actor_transform(
+                actor=owner,
+                transform=Geometry.Transform(location=_vec(*RIG_ORIGIN), rotation=Geometry.Rotation(r=0.0, p=0.0, y=yaw)),
+            )
+            await asyncio.sleep(0.05)
+            await tc.step()
+            sim_time = (await tc.get_sim_time()).sim_time
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not (
+                any(abs(c.header.capture_time_s - sim_time) < step_s / 2 for c in colors.values())
+                and any(abs(v.header.capture_time_s - sim_time) < step_s / 2 for v in videos)
+            ):
+                for consumer in consumers:
+                    _raise_if_ended(consumer)
+                await asyncio.sleep(0.01)
+    finally:
+        await _close(color_stream, consumers[0])
+        await _close(video_stream, consumers[1])
+    return colors, videos
+
+
+def test_a_video_frame_shows_its_own_capture(camera_rig, fixed_step):
+    """Each VideoFrame's pixels must be the capture its sequence id names, not a neighbouring one.
+
+    The camera turns between steps, so neighbouring captures differ. Each decoded frame is compared
+    with the ColorImage of the same sequence id and with those either side: its own must be the
+    closest."""
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    owner, sensor = camera_rig
+    step_s = 1.0 / fixed_step
+    with _Rates([(owner, sensor)], float(fixed_step)):
+        colors, videos = _run_video(_color_and_video_while_turning(owner, sensor, steps=24, step_s=step_s))
+
+    def gray(rgb):
+        return rgb.astype(np.float32).mean(axis=2)
+
+    decoder = av.codec.CodecContext.create("h264", "r")
+    decoded = {}
+    started = False
+    for frame in videos:
+        if not started and not frame.key_frame:
+            continue
+        started = True
+        packet = av.Packet(frame.data)
+        packet.pts = frame.header.sequence_id
+        for picture in decoder.decode(packet):
+            decoded[picture.pts] = gray(picture.to_ndarray(format="rgb24"))
+    for picture in decoder.decode(None):
+        decoded[picture.pts] = gray(picture.to_ndarray(format="rgb24"))
+
+    def color_gray(sequence_id):
+        image = colors[sequence_id]
+        return gray(np.frombuffer(image.data, np.uint8).reshape(image.height_px, image.width_px, 3))
+
+    compared = []
+    wrong = []
+    for sequence_id, picture in sorted(decoded.items()):
+        neighbours = [n for n in (sequence_id - 1, sequence_id + 1) if n in colors]
+        if sequence_id not in colors or not neighbours or picture.shape != color_gray(sequence_id).shape:
+            continue
+        own = float(np.abs(picture - color_gray(sequence_id)).mean())
+        nearest = min((float(np.abs(picture - color_gray(n)).mean()), n) for n in neighbours)
+        compared.append(sequence_id)
+        if nearest[0] <= own:
+            wrong.append((sequence_id, round(own, 1), nearest[1], round(nearest[0], 1)))
+
+    assert len(compared) >= 10, f"only {len(compared)} video frames could be compared with their captures"
+    assert not wrong, (
+        "(sequence id, difference from its own ColorImage, closer sequence id, difference from it) for video "
+        f"frames that look more like a neighbouring capture than their own: {wrong}"
+    )
