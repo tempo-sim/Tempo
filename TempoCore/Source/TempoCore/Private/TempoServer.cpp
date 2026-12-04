@@ -146,6 +146,10 @@ namespace
 	// so a harness can tell this apart from any other early exit.
 	constexpr uint8 ServerStartFailureExitCode = 78;
 
+	// The largest request the server accepts: the 1 GB the generated clients accept in a response, which the C++ and
+	// Rust clients also send with.
+	constexpr int32 MaxReceiveMessageSize = 1'000'000'000;
+
 	// Whether a server that cannot claim its endpoint should take the sim down with it.
 	//
 	// Only a packaged, headless sim: there is no window to put a warning in and usually nobody
@@ -270,6 +274,8 @@ void FTempoServer::Initialize()
 	}
 
 	Builder.SetDefaultCompressionLevel(CompressionLevelTogRPC(Settings->GetServerCompressionLevel()));
+	// gRPC's default caps a received message at 4 MB, smaller than some requests carry.
+	Builder.SetMaxReceiveMessageSize(MaxReceiveMessageSize);
 
 	CompletionQueue.Reset(Builder.AddCompletionQueue().release());
 	Server.Reset(Builder.BuildAndStart().release());
