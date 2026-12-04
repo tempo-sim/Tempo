@@ -9,6 +9,8 @@
 
 #include <atomic>
 #include "TempoServiceProvider.h"
+#include "TempoSharedMemory.h"
+#include "TempoWriteStats.h"
 
 // gRPC's port_platform.h includes <windows.h> directly. Route it through Unreal's MinWindows.h
 // first so the Windows headers are trimmed and their macros are scrubbed afterwards. gRPC's
@@ -372,6 +374,10 @@ public:
 			// for the next write-completion event to drain.
 			// A sensor's decode task runs this from a worker thread while the stream thread handles this
 			// stream's write completions (see UTempoSensorServiceSubsystem::OnBetweenFramesPoll).
+			if (FTempoSharedMemoryStream::IsRequested(Base::Context))
+			{
+				SharedMemory = FTempoSharedMemoryStream::Create(ResponseType::descriptor());
+			}
 			Base::BindResponseDelegate();
 			Base::State = FRequestManager::EState::HANDLING;
 			Base::Handler->HandleRequest(Base::Request, Base::ResponseDelegate);
@@ -417,6 +423,11 @@ public:
 	virtual bool HandleStreamEvent(bool bOk) override
 	{
 		FScopeLock Lock(&Base::Gate->Mutex);
+		if (WriteIssuedSeconds >= 0.0)
+		{
+			FTempoWriteStats::RecordWriteCompleted(FPlatformTime::Seconds() - WriteIssuedSeconds);
+			WriteIssuedSeconds = -1.0;
+		}
 		if (!bOk || Base::Gate->bClosed || Base::State != FRequestManager::EState::RESPONDING)
 		{
 			// A failed write, or the finish: the game thread releases the request. bWriting stays set, so
@@ -443,6 +454,16 @@ public:
 		return false;
 	}
 
+	virtual void Close() override
+	{
+		Base::Close();
+		FScopeLock Lock(&Base::Gate->Mutex);
+		if (SharedMemory)
+		{
+			SharedMemory->Close();
+		}
+	}
+
 protected:
 	virtual grpc::CompletionQueue* GetCallCompletionQueue(grpc::ServerCompletionQueue* CompletionQueue, grpc::CompletionQueue* StreamCompletionQueue) const override
 	{
@@ -451,17 +472,32 @@ protected:
 
 	virtual void OnResponse(const ResponseType& Response, grpc::Status Result) override
 	{
+		// On a shared-memory stream, the payload is copied into the ring here, once, and what is written or
+		// queued is the small message that refers to it.
+		ResponseType Envelope;
+		bool bEncoded = false;
+		if (SharedMemory && Result.ok())
+		{
+			bEncoded = SharedMemory->Encode(Response, Envelope);
+			// Before the first write, which sends the initial metadata.
+			SharedMemory->Announce(Base::Context);
+		}
+		const ResponseType& ToSend = bEncoded ? Envelope : Response;
 		// Written at once when nothing is in flight or queued: while the handler is being asked, or once the
 		// stream thread has handed the last write's completion to the game thread, which may be running a step
 		// and not get to it for a while. A finish waits for the game thread there (see HandleStreamEvent).
 		if (Base::State == FRequestManager::EState::HANDLING
 			|| (bHandedOff && !bWriting && Result.ok() && ResponseQueue.IsEmpty()))
 		{
-			Respond(Response, Result);
+			Respond(ToSend, Result);
 		}
 		else
 		{
-			ResponseQueue.Enqueue(TPair<ResponseType, grpc::Status>(Response, Result));
+			if (FTempoWriteStats::IsEnabled())
+			{
+				FTempoWriteStats::RecordQueuedResponse();
+			}
+			ResponseQueue.Enqueue(TPair<ResponseType, grpc::Status>(ToSend, Result));
 		}
 	}
 
@@ -477,7 +513,15 @@ protected:
 			return;
 		}
 		Base::State = FRequestManager::EState::RESPONDING;
+		if (!FTempoWriteStats::IsEnabled())
+		{
+			Base::Responder.Write(Response, static_cast<FRequestManager*>(this));
+			return;
+		}
+		const int64 Bytes = static_cast<int64>(Response.ByteSizeLong());
+		WriteIssuedSeconds = FPlatformTime::Seconds();
 		Base::Responder.Write(Response, static_cast<FRequestManager*>(this));
+		FTempoWriteStats::RecordWrite(Bytes, FPlatformTime::Seconds() - WriteIssuedSeconds);
 	}
 
 	// Under the gate's lock.
@@ -490,6 +534,14 @@ protected:
 	// thread handed over with no response queued, to ask the handler for more. Until it handles it, the stream
 	// is RESPONDING whether or not a write is in flight.
 	bool bHandedOff = false;
+
+	// The stream's shared-memory channel, if its client asked for one and can have it. Set before the
+	// response delegate is bound; used under the gate's lock.
+	TUniquePtr<FTempoSharedMemoryStream> SharedMemory;
+
+	// When the write in flight was issued, while write stats are recording; otherwise negative. Under
+	// the gate's lock.
+	double WriteIssuedSeconds = -1.0;
 };
 
 /**
