@@ -64,7 +64,7 @@ public:
 	void EncodeRenderTarget_RenderThread(UTextureRenderTarget2D* RenderTarget, double CaptureTime, int32 SequenceId);
 
 	// Render-thread entry point for a render frame without a new capture. Sends the captures that are
-	// waiting for their copies to complete (Linux), so a capture is not held until the next one.
+	// waiting for their copies to complete (Windows and Linux), so a capture is not held until the next one.
 	void SendCompletedCaptures_RenderThread();
 
 	// Game-thread. Takes the oldest completed packet, leaving the rest queued. False when there is none.
