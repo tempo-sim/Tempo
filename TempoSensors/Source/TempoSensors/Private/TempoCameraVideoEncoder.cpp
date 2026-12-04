@@ -21,6 +21,12 @@
 
 #include <atomic>
 
+#if PLATFORM_MAC
+// First, as VTCodecs' VT.h does: it includes CoreServices with Unreal's FVector clash worked around.
+#include "Mac/MacSystemIncludes.h"
+#include <CoreMedia/CoreMedia.h>
+#endif
+
 namespace
 {
 	EH264Profile ToAVH264Profile(TempoSensors::H264Profile Profile)
@@ -38,7 +44,7 @@ namespace
 	}
 
 	// Pick a sensible default bitrate when the request asks for 0 (auto). Scales with pixel count
-	// at ~0.1 bits/pixel/frame at 30fps — a generic streaming-quality target.
+	// at ~0.1 bits/pixel/frame at 30fps â€” a generic streaming-quality target.
 	uint32 DefaultBitrateKbps(uint32 Width, uint32 Height, uint32 Framerate)
 	{
 		const uint64 Pixels = static_cast<uint64>(Width) * Height;
@@ -56,28 +62,72 @@ struct FTempoCameraVideoEncoder::FImpl
 	// Hardware device this encoder runs against (cached from FAVDevice::GetHardwareDevice()).
 	TSharedPtr<FAVDevice> Device;
 
-	// Staging texture used to feed the encoder on Mac/Linux, where the camera's render target lacks
-	// the platform-specific flag the encoder backend needs (CPUReadback for Metal/VideoToolbox,
-	// External for Vulkan→CUDA interop). Allocated lazily, reused across frames when the descriptor
-	// matches, copied into via CopyFrom each frame.
-	TSharedPtr<FVideoResourceRHI> StagingResource;
-
-#if PLATFORM_WINDOWS
-	struct FWindowsCaptureSlot
+	enum class ECaptureSlotState : uint8
 	{
+		Free,
+		// The copy into the slot is recorded; its fence has not completed.
+		Copying,
+		// The copy has completed; the slot waits to be sent.
+		Ready,
+		// Sent to the encoder, which has not yet returned its packet (Linux only: see below).
+		Encoding,
+	};
+
+	struct FCaptureSlot
+	{
+		// The texture the capture is copied into.
 		FTextureRHIRef Texture;
+		// Linux and Mac: the slot's encoder resource, which owns Texture, created with the flag the
+		// backend needs (External for NVCodecs to import it into CUDA, CPUReadback for VideoToolbox to
+		// read its bytes). Windows: unset; a wrapper around Texture is made per send.
+		TSharedPtr<FVideoResourceRHI> Resource;
 		FGPUFenceRHIRef Fence;
 		double CaptureTime = 0.0;
 		int32 SequenceId = 0;
-		bool bCopyPending = false;
-		bool bReady = false;
+		// Orders captures, so ready slots are sent oldest first.
+		uint64 CaptureOrder = 0;
+		// The encoder timestamp the slot was sent with, which its packet carries back.
+		uint64 EncoderTimestamp = 0;
+		ECaptureSlotState State = ECaptureSlotState::Free;
 	};
 
-	// Dedicated shareable textures decouple NVENC from the live camera render target. Their GPU
-	// fences are only polled from later render callbacks, so this never blocks the render thread.
-	TArray<FWindowsCaptureSlot> WindowsCaptureSlots;
-	int32 NextWindowsCaptureSlot = 0;
-#endif
+	// A frame sent to the encoder whose packet has not come back, so the packet can be stamped with
+	// the capture it was encoded from even when the encoder holds frames back.
+	struct FInFlightFrame
+	{
+		uint64 EncoderTimestamp = 0;
+		double CaptureTime = 0.0;
+		int32 SequenceId = 0;
+	};
+
+	// The encoder must not read the camera's live render target. On Linux NVENC reads its input
+	// through CUDA, which does not wait for a copy the RHI command list has only recorded, so a
+	// resource copied and sent in one callback is encoded with the previous copy's pixels. On Windows
+	// a direct wrapper around the live target races the render pass, and NVENC sees intermittent
+	// cleared/black contents. On Mac VideoToolbox copies the resource's bytes out on the CPU as it is
+	// sent, before a copy recorded in the same callback has run. So each capture is copied into a
+	// slot and sent once its GPU fence has completed, stamped with that capture's own time and
+	// sequence id. Ready slots are sent oldest first, all of them at once, and also on render frames
+	// without a new capture (SendCompletedCaptures_RenderThread), so a capture neither waits for the
+	// next one nor is overtaken by it. The fences are only polled, so this never blocks the render thread.
+	// On Linux a slot is not reused until the encoder has returned its packet: CUDA reads it outside
+	// the RHI's ordering, so only the packet shows that the encoder is done with it. On Windows a slot
+	// is free once sent, as it always was there: AMF holds several frames before its first packet,
+	// which would leave every slot waiting on a packet that needs another frame. On Mac a slot is free
+	// once sent too, since VideoToolbox has copied its bytes by then.
+	TArray<FCaptureSlot> CaptureSlots;
+	TArray<FInFlightFrame> InFlightFrames;
+	uint64 NextCaptureOrder = 0;
+	// Captures dropped since the last one that found a free slot, for one warning per stall.
+	int32 DroppedCaptures = 0;
+
+	void ResetCaptureSlots()
+	{
+		CaptureSlots.Reset();
+		InFlightFrames.Reset();
+		NextCaptureOrder = 0;
+		DroppedCaptures = 0;
+	}
 
 	FTempoCameraVideoEncoder::FConfig AppliedConfig;
 	bool bConfigured = false;
@@ -138,11 +188,7 @@ struct FTempoCameraVideoEncoder::FImpl
 			Encoder->Close();
 			Encoder.Reset();
 		}
-		StagingResource.Reset();
-#if PLATFORM_WINDOWS
-		WindowsCaptureSlots.Reset();
-		NextWindowsCaptureSlot = 0;
-#endif
+		ResetCaptureSlots();
 		bConfigured = false;
 		FrameCount = 0;
 	}
@@ -157,11 +203,7 @@ struct FTempoCameraVideoEncoder::FImpl
 			Encoder->Close();
 			Encoder.Reset();
 		}
-		StagingResource.Reset();
-#if PLATFORM_WINDOWS
-		WindowsCaptureSlots.Reset();
-		NextWindowsCaptureSlot = 0;
-#endif
+		ResetCaptureSlots();
 
 		if (AppliedConfig.Width == 0 || AppliedConfig.Height == 0)
 		{
@@ -203,7 +245,7 @@ struct FTempoCameraVideoEncoder::FImpl
 		// Auto-prepend SPS/PPS to every IDR. Lets a client that joins mid-stream decode from the
 		// next keyframe without a separate parameter-set handshake.
 		Config.RepeatSPSPPS = true;
-		// EH264EntropyCodingMode::Auto maps to a null CFStringRef in the H264→VT config transform,
+		// EH264EntropyCodingMode::Auto maps to a null CFStringRef in the H264â†’VT config transform,
 		// which then crashes inside VTCodecs::SetVTSessionProperty (no null-check before
 		// CFStringToString). Pin to CABAC to avoid the crash. Matches what PixelStreaming does.
 		Config.EntropyCodingMode = EH264EntropyCodingMode::CABAC;
@@ -221,6 +263,187 @@ struct FTempoCameraVideoEncoder::FImpl
 		FrameCount = 0;
 		FirstFrameErrors = 0;
 		return true;
+	}
+
+	// Sends Input to the encoder as its next frame, with OutTimestamp the encoder timestamp its packet
+	// will carry. False when the encoder refused it; then it may have failed and closed (IsOpen).
+	bool SendFrame(const TSharedPtr<FVideoResourceRHI>& Input, uint64& OutTimestamp)
+	{
+		const uint32 KFI = AppliedConfig.KeyframeInterval > 0 ? AppliedConfig.KeyframeInterval : 30;
+		const bool bForceKeyframe = (FrameCount % KFI) == 0;
+
+		const uint32 Timestamp = static_cast<uint32>(FrameCount);
+		const FAVResult SendResult = Encoder->SendFrame(Input, Timestamp, bForceKeyframe);
+		if (SendResult.IsNotSuccess())
+		{
+			// Backends may initialise on their first frame (NVENC's nvEncInitializeEncoder runs inside
+			// SendFrame), so an encoder that has produced nothing since it opened and keeps refusing
+			// frames with an error never opened. Fail it after a few such frames rather than retrying the
+			// same initialisation every frame. Only errors count: a pending or warning result (AMF asks for
+			// more input while its pipeline fills) is how a working backend starts.
+			constexpr int32 MaxFirstFrameErrors = 3;
+			if (FrameCount == 0 && (SendResult.IsError() || SendResult.IsFatal())
+				&& ++FirstFrameErrors >= MaxFirstFrameErrors)
+			{
+				Fail(FTempoCameraVideoEncoder::EErrorKind::InitFailed,
+					FString::Printf(TEXT("the H.264 encoder did not initialise (%ux%u at %u fps, %u kbps): %s"),
+						AppliedConfig.Width, AppliedConfig.Height, AppliedConfig.TargetFramerate,
+						AppliedBitrateKbps, *SendResult.Message));
+				CloseEncoder();
+				return false;
+			}
+			UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder::SendFrame failed: %s"), *SendResult.Message);
+			return false;
+		}
+
+#if PLATFORM_MAC
+		// VideoToolbox does not hand a frame's timestamp back as sent: its packet carries the frame's
+		// presentation time, in host clock units, which VTCodecs derives from the timestamp as below
+		// (TVideoEncoderVT::SendFrame and HandlePacket).
+		OutTimestamp = CMClockConvertHostTimeToSystemUnits(CMTimeMakeWithSeconds(Timestamp / 1000000.0f, NSEC_PER_SEC));
+#else
+		OutTimestamp = Timestamp;
+#endif
+		++FrameCount;
+		return true;
+	}
+
+	// Takes whatever packets the encoder has finished. NVENC/VT are typically one-in-one-out at low
+	// latency, so this usually pulls exactly one packet per frame. When the codec splits one access
+	// unit into multiple FVideoPackets (e.g. SPS/PPS + slice NALs on an IDR), the Annex-B bytes are
+	// concatenated into OutAggregate so each frame maps 1:1 to a wire VideoFrame. OutTimestamp is the
+	// encoder timestamp of the frame they belong to. False when there were none.
+	// VideoToolbox encodes asynchronously, so several frames' packets can be waiting, one packet per
+	// frame: there it takes one.
+	bool ReceivePackets(FTempoEncodedVideoPacket& OutAggregate, uint64& OutTimestamp)
+	{
+		bool bGotAny = false;
+		FVideoPacket RawPacket;
+		while (!(PLATFORM_MAC && bGotAny) && Encoder->ReceivePacket(RawPacket).IsSuccess())
+		{
+			if (!bGotAny)
+			{
+				OutTimestamp = RawPacket.Timestamp;
+			}
+			bGotAny = true;
+			OutAggregate.bIsKeyframe |= !!RawPacket.bIsKeyframe;
+			if (RawPacket.DataSize > 0 && RawPacket.DataPtr.IsValid())
+			{
+				OutAggregate.Data.Append(RawPacket.DataPtr.Get(), RawPacket.DataSize);
+			}
+		}
+		if (bGotAny)
+		{
+			OutAggregate.Width = AppliedConfig.Width;
+			OutAggregate.Height = AppliedConfig.Height;
+		}
+		return bGotAny;
+	}
+
+	// Takes a finished frame from the encoder, if there is one, and queues it stamped with the capture
+	// it was encoded from. False when there was none.
+	bool ReceiveEncodedFrame()
+	{
+		FTempoEncodedVideoPacket Aggregate;
+		uint64 PacketTimestamp = 0;
+		if (!ReceivePackets(Aggregate, PacketTimestamp))
+		{
+			return false;
+		}
+		if (InFlightFrames.IsEmpty())
+		{
+			return true;
+		}
+
+		// Stamp the packet with the capture it was encoded from: the in-flight frame whose timestamp it
+		// carries. Failing that, the frame just sent, or on Mac the oldest one, since VideoToolbox
+		// returns frames in the order they were sent, later.
+		int32 EncodedIndex = InFlightFrames.IndexOfByPredicate(
+			[PacketTimestamp](const FInFlightFrame& Frame) { return Frame.EncoderTimestamp == PacketTimestamp; });
+		if (EncodedIndex == INDEX_NONE)
+		{
+			EncodedIndex = PLATFORM_MAC ? 0 : InFlightFrames.Num() - 1;
+		}
+		const FInFlightFrame Encoded = InFlightFrames[EncodedIndex];
+		Aggregate.CaptureTime = Encoded.CaptureTime;
+		Aggregate.SequenceId = Encoded.SequenceId;
+		PacketQueue.Enqueue(MoveTemp(Aggregate));
+
+		// The encoder is done with this frame and every earlier one.
+		InFlightFrames.RemoveAt(0, EncodedIndex + 1);
+		for (FCaptureSlot& Slot : CaptureSlots)
+		{
+			if (Slot.State == ECaptureSlotState::Encoding && Slot.EncoderTimestamp <= Encoded.EncoderTimestamp)
+			{
+				Slot.State = ECaptureSlotState::Free;
+			}
+		}
+		return true;
+	}
+
+	// Sends every capture whose copy has completed, oldest first, and frees the slots the encoder is
+	// done with.
+	void SendCompletedCaptures()
+	{
+		for (FCaptureSlot& Slot : CaptureSlots)
+		{
+			if (Slot.State == ECaptureSlotState::Copying && Slot.Fence->Poll())
+			{
+				Slot.Fence->Clear();
+				Slot.State = ECaptureSlotState::Ready;
+			}
+		}
+
+		while (IsOpen())
+		{
+			FCaptureSlot* Oldest = nullptr;
+			for (FCaptureSlot& Slot : CaptureSlots)
+			{
+				if (Slot.State == ECaptureSlotState::Ready && (!Oldest || Slot.CaptureOrder < Oldest->CaptureOrder))
+				{
+					Oldest = &Slot;
+				}
+			}
+			if (!Oldest)
+			{
+#if PLATFORM_MAC
+				// VideoToolbox finishes a frame after SendFrame returns, so its packet is taken on a later
+				// render frame, whether or not that one has a capture to send.
+				while (IsOpen() && ReceiveEncodedFrame())
+				{
+				}
+#endif
+				return;
+			}
+
+#if PLATFORM_WINDOWS
+			FVideoResourceRHI::FRawData Raw;
+			Raw.Texture = Oldest->Texture;
+			Raw.FenceValue = 0;
+			const TSharedPtr<FVideoResourceRHI> Input = MakeShareable(new FVideoResourceRHI(Encoder->GetDevice().ToSharedRef(), Raw));
+#else
+			const TSharedPtr<FVideoResourceRHI> Input = Oldest->Resource;
+#endif
+			uint64 Timestamp = 0;
+			if (!SendFrame(Input, Timestamp))
+			{
+				// A refused capture is dropped. If the encoder failed, CloseEncoder has emptied the slots.
+				if (IsOpen())
+				{
+					Oldest->State = ECaptureSlotState::Free;
+				}
+				continue;
+			}
+			InFlightFrames.Add({ Timestamp, Oldest->CaptureTime, Oldest->SequenceId });
+#if PLATFORM_LINUX
+			Oldest->State = ECaptureSlotState::Encoding;
+			Oldest->EncoderTimestamp = Timestamp;
+#else
+			Oldest->State = ECaptureSlotState::Free;
+#endif
+
+			ReceiveEncodedFrame();
+		}
 	}
 };
 
@@ -348,25 +571,22 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	}
 
 	const TSharedRef<FAVDevice> EncoderDevice = Impl->Encoder->GetDevice().ToSharedRef();
-	double EncodedCaptureTime = CaptureTime;
-	int32 EncodedSequenceId = SequenceId;
 
-	// On Mac/Linux the camera's RT lacks the platform flag the encoder backend needs, so we own a
-	// staging resource and CopyFrom into it before submitting:
-	//   - Mac (VideoToolbox via Metal): CPUReadback. The RHI->Metal resource transform asserts on it.
-	//   - Linux (NVENC via Vulkan->CUDA interop): External. NVCodecs imports the Vulkan image via
-	//     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, then cuExternalMemoryGetMappedMipmappedArray
-	//     it for the encoder. The External flag is what tells the RHI to allocate the image's
-	//     memory with VK_EXPORT_MEMORY_ALLOCATE_INFO + use VK_IMAGE_TILING_OPTIMAL. Without it,
-	//     CUDA reports "Failed to bind mipmappedArray".
-	// On Windows a direct wrapper around the live camera RT races the render pass. NVENC then sees
-	// intermittent cleared/black contents. Copy into dedicated shareable textures and submit each
-	// one only after its GPU fence has completed.
-	TSharedPtr<FVideoResourceRHI> InputResource;
+	// Each capture is copied into a fenced capture slot of FImpl, sent once its copy has completed
+	// (FImpl::SendCompletedCaptures). Windows' slots are shareable textures: a direct wrapper around
+	// the live camera RT races the render pass, and NVENC then sees intermittent cleared/black
+	// contents.
+	constexpr int32 NumCaptureSlots = 3;
 #if PLATFORM_WINDOWS
 	{
-		constexpr int32 NumCaptureSlots = 3;
-		if (Impl->WindowsCaptureSlots.Num() == 0)
+		const FTextureRHIRef& FirstSlotTexture = Impl->CaptureSlots.Num() != 0 ? Impl->CaptureSlots[0].Texture : FTextureRHIRef();
+		if (FirstSlotTexture.IsValid()
+			&& (FirstSlotTexture->GetSizeX() != Texture->GetSizeX() || FirstSlotTexture->GetSizeY() != Texture->GetSizeY()
+				|| FirstSlotTexture->GetFormat() != Texture->GetFormat()))
+		{
+			Impl->ResetCaptureSlots();
+		}
+		if (Impl->CaptureSlots.Num() == 0)
 		{
 			ETextureCreateFlags CaptureFlags = ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::Shared;
 			if (EnumHasAnyFlags(Texture->GetDesc().Flags, ETextureCreateFlags::SRGB))
@@ -374,8 +594,8 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 				CaptureFlags |= ETextureCreateFlags::SRGB;
 			}
 
-			Impl->WindowsCaptureSlots.SetNum(NumCaptureSlots);
-			for (int32 SlotIndex = 0; SlotIndex < NumCaptureSlots; ++SlotIndex)
+			Impl->CaptureSlots.SetNum(NumCaptureSlots);
+			for (FImpl::FCaptureSlot& Slot : Impl->CaptureSlots)
 			{
 				FRHITextureCreateDesc CaptureDesc = FRHITextureCreateDesc::Create2D(
 					TEXT("TempoCameraVideoCapture"),
@@ -387,83 +607,31 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 					.SetInitialState(ERHIAccess::Present);
 				CaptureDesc.DetermineInititialState();
 
-				FImpl::FWindowsCaptureSlot& Slot = Impl->WindowsCaptureSlots[SlotIndex];
 				Slot.Texture = FRHICommandListExecutor::GetImmediateCommandList().CreateTexture(CaptureDesc);
 				Slot.Fence = GDynamicRHI->RHICreateGPUFence(TEXT("TempoCameraVideoCaptureFence"));
 				if (!Slot.Texture.IsValid() || !Slot.Fence.IsValid())
 				{
 					UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder: failed to allocate a Windows capture slot."));
-					Impl->WindowsCaptureSlots.Reset();
+					Impl->ResetCaptureSlots();
 					return;
 				}
 			}
 		}
-
-		int32 CompletedSlotIndex = INDEX_NONE;
-		for (int32 SlotIndex = 0; SlotIndex < Impl->WindowsCaptureSlots.Num(); ++SlotIndex)
-		{
-			FImpl::FWindowsCaptureSlot& Slot = Impl->WindowsCaptureSlots[SlotIndex];
-			if (Slot.bCopyPending && Slot.Fence->Poll())
-			{
-				Slot.Fence->Clear();
-				Slot.bCopyPending = false;
-				Slot.bReady = true;
-			}
-			if (CompletedSlotIndex == INDEX_NONE && Slot.bReady)
-			{
-				CompletedSlotIndex = SlotIndex;
-			}
-		}
-
-		int32 CaptureSlotIndex = INDEX_NONE;
-		for (int32 SlotOffset = 0; SlotOffset < Impl->WindowsCaptureSlots.Num(); ++SlotOffset)
-		{
-			const int32 SlotIndex = (Impl->NextWindowsCaptureSlot + SlotOffset) % Impl->WindowsCaptureSlots.Num();
-			const FImpl::FWindowsCaptureSlot& Slot = Impl->WindowsCaptureSlots[SlotIndex];
-			if (!Slot.bCopyPending && !Slot.bReady)
-			{
-				CaptureSlotIndex = SlotIndex;
-				break;
-			}
-		}
-
-		if (CaptureSlotIndex != INDEX_NONE)
-		{
-			FImpl::FWindowsCaptureSlot& CaptureSlot = Impl->WindowsCaptureSlots[CaptureSlotIndex];
-			FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
-			RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::Unknown, ERHIAccess::CopySrc));
-			RHICmdList.Transition(FRHITransitionInfo(CaptureSlot.Texture, ERHIAccess::Unknown, ERHIAccess::CopyDest));
-			RHICmdList.CopyTexture(Texture, CaptureSlot.Texture, {});
-			RHICmdList.WriteGPUFence(CaptureSlot.Fence);
-			CaptureSlot.CaptureTime = CaptureTime;
-			CaptureSlot.SequenceId = SequenceId;
-			CaptureSlot.bCopyPending = true;
-			Impl->NextWindowsCaptureSlot = (CaptureSlotIndex + 1) % Impl->WindowsCaptureSlots.Num();
-		}
-
-		if (CompletedSlotIndex == INDEX_NONE)
-		{
-			// The first callback primes the asynchronous copy. Later callbacks consume completed slots.
-			return;
-		}
-
-		FImpl::FWindowsCaptureSlot& CompletedSlot = Impl->WindowsCaptureSlots[CompletedSlotIndex];
-		EncodedCaptureTime = CompletedSlot.CaptureTime;
-		EncodedSequenceId = CompletedSlot.SequenceId;
-		FVideoResourceRHI::FRawData Raw;
-		Raw.Texture = CompletedSlot.Texture;
-		Raw.FenceValue = 0;
-		InputResource = MakeShareable(new FVideoResourceRHI(EncoderDevice, Raw));
-		CompletedSlot.bReady = false;
 	}
 #else
+	// On Mac/Linux the camera's RT lacks the platform flag the encoder backend needs, so the capture
+	// slots are resources of our own, created with it:
+	//   - Mac (VideoToolbox via Metal): CPUReadback. The RHI->Metal resource transform asserts on it.
+	//   - Linux (NVENC via Vulkan->CUDA interop): External. NVCodecs imports the Vulkan image via
+	//     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, then cuExternalMemoryGetMappedMipmappedArray
+	//     it for the encoder. The External flag is what tells the RHI to allocate the image's
+	//     memory with VK_EXPORT_MEMORY_ALLOCATE_INFO + use VK_IMAGE_TILING_OPTIMAL. Without it,
+	//     CUDA reports "Failed to bind mipmappedArray".
 	constexpr ETextureCreateFlags StagingFlags =
-#if PLATFORM_APPLE
-		ETextureCreateFlags::CPUReadback;
-#elif PLATFORM_LINUX
+#if PLATFORM_LINUX
 		ETextureCreateFlags::External;
 #else
-		ETextureCreateFlags::None;
+		ETextureCreateFlags::CPUReadback;
 #endif
 
 	const FVideoDescriptor Desc = FVideoResourceRHI::GetDescriptorFrom(EncoderDevice, Texture);
@@ -489,77 +657,95 @@ void FTempoCameraVideoEncoder::EncodeRenderTarget_RenderThread(UTextureRenderTar
 	}
 	Impl->LastWarnedUnsupportedFormat = PF_Unknown;
 
-	if (!Impl->StagingResource.IsValid()
-		|| Impl->StagingResource->GetDescriptor() != Desc)
+	if (Impl->CaptureSlots.Num() != 0 && Impl->CaptureSlots[0].Resource->GetDescriptor() != Desc)
 	{
-		Impl->StagingResource = FVideoResourceRHI::Create(
-			EncoderDevice,
-			Desc,
-			StagingFlags);
-		if (!Impl->StagingResource.IsValid())
+		Impl->ResetCaptureSlots();
+	}
+	if (Impl->CaptureSlots.Num() == 0)
+	{
+		Impl->CaptureSlots.SetNum(NumCaptureSlots);
+		for (FImpl::FCaptureSlot& Slot : Impl->CaptureSlots)
 		{
-			UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder: failed to allocate staging FVideoResourceRHI."));
-			return;
+			Slot.Resource = FVideoResourceRHI::Create(EncoderDevice, Desc, StagingFlags);
+			Slot.Fence = GDynamicRHI->RHICreateGPUFence(TEXT("TempoCameraVideoCaptureFence"));
+			if (!Slot.Resource.IsValid() || !Slot.Fence.IsValid())
+			{
+				// End the streams with the reason rather than trying again every frame. A new request
+				// tries again.
+				Impl->Fail(FTempoCameraVideoEncoder::EErrorKind::InitFailed,
+					FString::Printf(TEXT("could not allocate the encoder's %ux%u capture textures."),
+						Impl->AppliedConfig.Width, Impl->AppliedConfig.Height));
+				Impl->CloseEncoder();
+				return;
+			}
+			Slot.Texture = Slot.Resource->GetRaw().Texture;
 		}
 	}
-	Impl->StagingResource->CopyFrom(Texture);
-	InputResource = Impl->StagingResource;
 #endif
 
-	const uint32 KFI = Impl->AppliedConfig.KeyframeInterval > 0 ? Impl->AppliedConfig.KeyframeInterval : 30;
-	const bool bForceKeyframe = (Impl->FrameCount % KFI) == 0;
-
-	const uint32 Timestamp = static_cast<uint32>(Impl->FrameCount);
-	const FAVResult SendResult = Impl->Encoder->SendFrame(InputResource, Timestamp, bForceKeyframe);
-	if (SendResult.IsNotSuccess())
+	// Send the completed captures first, which frees their slots for this one.
+	Impl->SendCompletedCaptures();
+	if (!Impl->IsOpen())
 	{
-		// Backends may initialise on their first frame (NVENC's nvEncInitializeEncoder runs inside
-		// SendFrame), so an encoder that has produced nothing since it opened and keeps refusing
-		// frames with an error never opened. Fail it after a few such frames rather than retrying the
-		// same initialisation every frame. Only errors count: a pending or warning result (AMF asks for
-		// more input while its pipeline fills) is how a working backend starts.
-		constexpr int32 MaxFirstFrameErrors = 3;
-		if (Impl->FrameCount == 0 && (SendResult.IsError() || SendResult.IsFatal())
-			&& ++Impl->FirstFrameErrors >= MaxFirstFrameErrors)
-		{
-			Impl->Fail(FTempoCameraVideoEncoder::EErrorKind::InitFailed,
-				FString::Printf(TEXT("the H.264 encoder did not initialise (%ux%u at %u fps, %u kbps): %s"),
-					Impl->AppliedConfig.Width, Impl->AppliedConfig.Height, Impl->AppliedConfig.TargetFramerate,
-					Impl->AppliedBitrateKbps, *SendResult.Message));
-			Impl->CloseEncoder();
-			return;
-		}
-		UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder::SendFrame failed: %s"), *SendResult.Message);
 		return;
 	}
 
-	// Drain whatever's ready right now. NVENC/VT are typically one-in-one-out at low latency, so
-	// this usually pulls exactly one packet per frame. When the codec splits one access unit into
-	// multiple FVideoPackets (e.g. SPS/PPS + slice NALs on an IDR), we concatenate the Annex-B
-	// bytes into a single FTempoEncodedVideoPacket so each frame maps 1:1 to a wire VideoFrame.
-	FTempoEncodedVideoPacket Aggregate;
-	bool bGotAny = false;
-	FVideoPacket RawPacket;
-	while (Impl->Encoder->ReceivePacket(RawPacket).IsSuccess())
+	FImpl::FCaptureSlot* CaptureSlot = nullptr;
+	for (FImpl::FCaptureSlot& Slot : Impl->CaptureSlots)
 	{
-		bGotAny = true;
-		Aggregate.bIsKeyframe |= !!RawPacket.bIsKeyframe;
-		if (RawPacket.DataSize > 0 && RawPacket.DataPtr.IsValid())
+		if (Slot.State == FImpl::ECaptureSlotState::Free)
 		{
-			Aggregate.Data.Append(RawPacket.DataPtr.Get(), RawPacket.DataSize);
+			CaptureSlot = &Slot;
+			break;
 		}
 	}
-
-	if (bGotAny)
+	if (!CaptureSlot)
 	{
-		Aggregate.Width = Impl->AppliedConfig.Width;
-		Aggregate.Height = Impl->AppliedConfig.Height;
-		Aggregate.CaptureTime = EncodedCaptureTime;
-		Aggregate.SequenceId = EncodedSequenceId;
-		Impl->PacketQueue.Enqueue(MoveTemp(Aggregate));
+		if (Impl->DroppedCaptures++ == 0)
+		{
+			UE_LOG(LogTempoSensors, Warning,
+				TEXT("FTempoCameraVideoEncoder: all %d capture slots are still being copied or encoded, so captures are "
+					 "dropped until one is free (first dropped: sequence id %d)."), NumCaptureSlots, SequenceId);
+		}
+		return;
+	}
+	if (Impl->DroppedCaptures > 0)
+	{
+		UE_LOG(LogTempoSensors, Warning, TEXT("FTempoCameraVideoEncoder: a capture slot is free again after %d captures were dropped."),
+			Impl->DroppedCaptures);
+		Impl->DroppedCaptures = 0;
 	}
 
-	++Impl->FrameCount;
+	FRHICommandListImmediate& RHICmdList = FRHICommandListExecutor::GetImmediateCommandList();
+	RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+	RHICmdList.Transition(FRHITransitionInfo(CaptureSlot->Texture, ERHIAccess::Unknown, ERHIAccess::CopyDest));
+	RHICmdList.CopyTexture(Texture, CaptureSlot->Texture, {});
+#if !PLATFORM_WINDOWS
+	// The camera's target goes back to Present, where FVideoResourceRHI::CopyFrom leaves a copy
+	// source. The slot stays in CopyDest: CUDA (Linux) and VideoToolbox (Mac) read it outside the RHI,
+	// which has no state for that.
+	RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::CopySrc, ERHIAccess::Present));
+#endif
+	RHICmdList.WriteGPUFence(CaptureSlot->Fence);
+	CaptureSlot->CaptureTime = CaptureTime;
+	CaptureSlot->SequenceId = SequenceId;
+	CaptureSlot->CaptureOrder = Impl->NextCaptureOrder++;
+	CaptureSlot->State = FImpl::ECaptureSlotState::Copying;
+	// Sent once its fence has completed, on a later render frame.
+}
+
+void FTempoCameraVideoEncoder::SendCompletedCaptures_RenderThread()
+{
+	check(IsInRenderingThread());
+	if (Impl.IsValid() && Impl->IsOpen())
+	{
+		Impl->SendCompletedCaptures();
+	}
+}
+
+bool FTempoCameraVideoEncoder::DequeuePacket(FTempoEncodedVideoPacket& OutPacket)
+{
+	return Impl.IsValid() && Impl->PacketQueue.Dequeue(OutPacket);
 }
 
 void FTempoCameraVideoEncoder::DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets)

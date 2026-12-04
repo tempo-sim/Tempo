@@ -292,6 +292,11 @@ else
   pip install --force-reinstall --no-deps "$TEMPO_ROOT/TempoCore/Content/Python/API"
 fi
 pip install pytest
+# The sensors group decodes video to check its pixels against the captures they name. Without these
+# that test skips.
+if [ "$GROUP" = "sensors" ]; then
+  pip install "av>=17.0" numpy
+fi
 
 TESTS_DIR="${TEMPO_PYTHON_TESTS_DIR:-$TEMPO_ROOT/Tests/Python}"
 REPORT_DIR="${TEMPO_TEST_REPORT_DIR:-$TEMPO_ROOT/Saved/PythonTestReport}"

@@ -53,5 +53,11 @@ public class TempoSensors : TempoModuleRules
 				"AVCodecsCoreRHI",
 			}
 		);
+
+		if (Target.Platform == UnrealTargetPlatform.Mac)
+		{
+			// CoreMedia, for the timestamps VideoToolbox puts on its packets (TempoCameraVideoEncoder.cpp).
+			PublicFrameworks.Add("CoreMedia");
+		}
 	}
 }
