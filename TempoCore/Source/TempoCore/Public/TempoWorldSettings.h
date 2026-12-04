@@ -38,6 +38,11 @@ public:
 	// arrive between such steps are handled between them too. In WallClock every step is a frame.
 	bool Step(int32 NumSteps = 1, TFunction<void(ETempoStepResult)> OnComplete = {});
 
+	// Whether a waited Step (one given an OnComplete) is in flight, i.e. whether Step would refuse
+	// another waited one. False for a Step without OnComplete, and once its completion has fired, even
+	// if steps remain (a change to the time settings fires it early).
+	bool IsStepPending() const { return static_cast<bool>(PendingStepCompletion); }
+
 	// Steps the current game frame has run, and how many it has left until it ticks. With one step
 	// per game frame (the default) these are always 0 and 1.
 	int32 GetStepsIntoGameFrame() const { return StepsIntoGameFrame; }
