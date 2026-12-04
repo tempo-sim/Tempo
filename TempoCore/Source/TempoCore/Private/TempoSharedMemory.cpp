@@ -52,7 +52,7 @@ namespace
 	constexpr uint64 SegmentMagic = 0x4d48534f504d4554ull; // "TEMPOSHM"
 	constexpr uint64 RefMagic = 0x4645524f504d4554ull;     // "TEMPOREF"
 	constexpr uint32 LayoutVersion = 1;
-	constexpr uint64 HeaderSize = 64;
+	constexpr uint64 SegmentHeaderSize = 64;
 	constexpr uint64 SlotEntrySize = 16;
 	constexpr uint64 PayloadAlignment = 64;
 	constexpr uint64 SlotSizeGranularity = 64 * 1024;
@@ -182,7 +182,7 @@ struct FTempoSharedMemoryStream::FSegment
 
 	volatile int32* SlotState(uint32 Slot) const
 	{
-		return reinterpret_cast<volatile int32*>(Base + HeaderSize + Slot * SlotEntrySize);
+		return reinterpret_cast<volatile int32*>(Base + SegmentHeaderSize + Slot * SlotEntrySize);
 	}
 
 	uint8* SlotData(uint32 Slot) const
@@ -230,7 +230,7 @@ struct FTempoSharedMemoryStream::FSegment
 		TUniquePtr<FSegment> Segment = MakeUnique<FSegment>();
 		Segment->SlotCount = SlotCount;
 		Segment->SlotSize = SlotSize;
-		Segment->DataOffset = AlignUp(HeaderSize + SlotCount * SlotEntrySize, 4096);
+		Segment->DataOffset = AlignUp(SegmentHeaderSize + SlotCount * SlotEntrySize, 4096);
 		Segment->Size = Segment->DataOffset + SlotCount * SlotSize;
 		if (!Segment->Create(Counter))
 		{
@@ -555,7 +555,7 @@ bool FTempoSharedMemoryStream::Encode(const google::protobuf_tempo::Message& Res
 	}
 
 	// The client reads the slot only after the message that names it arrives, which is sent after this.
-	Put<uint64>(Segment->Base, HeaderSize + Slot * SlotEntrySize + 8, Sequence);
+	Put<uint64>(Segment->Base, SegmentHeaderSize + Slot * SlotEntrySize + 8, Sequence);
 	FPlatformAtomics::AtomicStore(Segment->SlotState(Slot), 1);
 
 	if (FTempoWriteStats::IsEnabled())
