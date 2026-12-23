@@ -53,7 +53,6 @@ making it into the package is the first thing to check.
 
 import asyncio
 import math
-import operator
 import os
 import statistics
 import struct
@@ -487,62 +486,67 @@ def test_no_band_seam_artifacts(camera_rig, pipelining):
     """No horizontal artifacts at the row-band boundaries the parallel copy and decode use.
 
     Both the staging-surface copy and the measurement decode split the image into bands of rows and
-    process them concurrently. A boundary computed wrongly drops, duplicates or misplaces the rows
-    at a band edge, which lands at multiples of Height/32 and Height/64 and nowhere else (small
+    process them concurrently. A boundary computed wrongly drops, duplicates, swaps or misplaces the
+    rows at a band edge, which lands at multiples of Height/32 and Height/64 and nowhere else (small
     images use fewer bands, always a power of two, so their seams are among the same rows).
-    Comparing row-to-row change at those rows against the rest of the image turns that into a
-    signal that does not depend on scene content.
+
+    Each row's change from the row above is measured against the same for its two neighbours, so a
+    one-row discontinuity stands out wherever it is in the image and a sharp edge in the scene, which
+    raises its neighbours too, does not. That ratio's median over all the frames is what is judged: a
+    band bug lands on the same rows in every frame, whereas the camera steps by irregular amounts
+    between them and moves the scene's edges, so an edge that lands on a seam in one frame cannot
+    carry the median. Rows within one of a seam are then held to the range of the rows that are not,
+    so the threshold follows the scene rather than being fixed.
+
+    A band misplaced by a single row reads as a slightly larger step than its neighbours and is
+    below what this can separate from ordinary change. Two rows or more, a duplicated row and a
+    swapped pair are caught.
     """
+    np = pytest.importorskip("numpy")
     owner, sensor = camera_rig
     frames = asyncio.run(_capture_frames(owner, sensor, NUM_FRAMES))
 
-    for index, frame in enumerate(frames):
+    ratios = []
+    for frame in frames:
         # Use the color image: it carries content in any scene, whereas the label image is all
         # zeros unless labeled actors happen to be in shot, which would make this vacuous.
         color = frame["color"]
         w, h = color.width_px, color.height_px
         if h < 128:
             pytest.skip(f"Image is only {h} rows tall; too short to separate band seams from noise.")
-        data = color.data
-        row_bytes = w * 3
+        image = np.frombuffer(color.data, dtype=np.uint8).reshape(h, w, 3).astype(np.int16)
 
-        def row_delta(y):
-            """Mean absolute difference between row y and the one above it."""
-            a = data[(y - 1) * row_bytes: y * row_bytes]
-            b = data[y * row_bytes: (y + 1) * row_bytes]
-            return sum(map(abs, map(operator.sub, a, b))) / row_bytes
-
-        # Every seam row, and every eighth other row for the baseline. The baseline is a
-        # percentile, so a sample serves it, and the whole image would be minutes of pure-Python
-        # byte arithmetic per run.
-        seam_rows = set()
-        for bands in (32, 64):
-            for band in range(1, bands):
-                row = (h * band) // bands
-                if 1 <= row < h:
-                    seam_rows.add(row)
-
-        seam = [row_delta(y) for y in sorted(seam_rows)]
-        rest = [row_delta(y) for y in range(1, h, 8) if y not in seam_rows]
-        if not seam or not rest:
-            continue
-
-        # A band bug makes seam rows discontinuous relative to ordinary rows. Compare against the
-        # bulk of the distribution rather than the mean, which the artifact itself would inflate.
-        rest_sorted = sorted(rest)
-        p99 = rest_sorted[min(len(rest_sorted) - 1, int(len(rest_sorted) * 0.99))]
-        worst = max(seam)
-
-        if p99 < 0.5:
+        # delta[y]: mean absolute difference between row y and the one above it (delta[0] unused).
+        delta = np.zeros(h)
+        delta[1:] = np.abs(np.diff(image, axis=0)).mean(axis=(1, 2))
+        if np.median(delta[1:]) < 0.5:
             pytest.skip(
                 "The image is too featureless for a seam to stand out from ordinary row-to-row "
                 "change; point the camera at something with texture."
             )
-        assert worst <= max(p99 * 3.0, 2.0), (
-            f"frame {index}: row-to-row label change at a band seam is {worst:.2f}, against a 99th "
-            f"percentile of {p99:.2f} for ordinary rows. Rows are being dropped, duplicated or "
-            "misplaced at a band boundary."
-        )
+        # ratio[y] for 2 <= y < h - 1, the rows with a delta on both sides. The 0.5 keeps a flat
+        # stretch, whose neighbours change by nothing, from dividing by zero.
+        ratio = np.full(h, np.nan)
+        ratio[2:-1] = delta[2:-1] / (0.5 * (delta[1:-2] + delta[3:]) + 0.5)
+        ratios.append(ratio)
+
+    h = len(ratios[0])
+    median = np.median(np.array(ratios), axis=0)
+
+    seam_rows = {(h * band) // bands for bands in (32, 64) for band in range(1, bands)}
+    near_seam = {row + offset for row in seam_rows for offset in (-1, 0, 1)}
+    rows = range(2, h - 1)
+    far = np.array([median[y] for y in rows if y not in near_seam])
+    high, low = far.max() * 1.25, far.min() * 0.5
+
+    bad = [(y, median[y]) for y in rows if y in near_seam and not low <= median[y] <= high]
+    assert not bad, (
+        "Rows at a band seam change from their neighbours unlike any other row, across "
+        f"{len(frames)} frames (median ratio of a row's change to its neighbours'; rows away from "
+        f"a seam range from {far.min():.2f} to {far.max():.2f}): "
+        + ", ".join(f"row {y} at {value:.2f}" for y, value in bad)
+        + ". Rows are being dropped, duplicated or misplaced at a band boundary."
+    )
 
 
 def _boxes_from_label_image(label):
