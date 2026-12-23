@@ -20,6 +20,7 @@
 
 #include "Components/SceneCaptureComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "ContentStreaming.h"
 #include "Engine/BlendableInterface.h"
 #include "Engine/Engine.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -35,6 +36,7 @@
 #include "SceneRenderBuilderInterface.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "TempoTiledSceneCaptureComponent.h"
 #include "TextureResource.h"
 
 // Renderer-private — reachable via PrivateIncludePaths set in TempoSensorsShared.Build.cs.
@@ -297,6 +299,39 @@ namespace
 		return ViewPtrArray;
 	}
 
+	// Tells the texture streamer that the sensor looks from here. The engine only registers the views
+	// of a game viewport (AddStreamingViewInfo in UGameViewportClient::Draw), never those of scene
+	// captures, so without this a texture's resolution follows the player camera, or the last place
+	// it was when the main viewport is off.
+	//
+	// Views stay registered for one capture period. One registered for the current frame only would be
+	// dropped by the next frame's first view, so sensors that capture on different frames would take
+	// turns evicting each other's textures.
+	void AddStreamingViews(TArrayView<const FViewSetup> Views, const USceneCaptureComponent2D* PrimaryComponent)
+	{
+		if (IStreamingManager::HasShutdown())
+		{
+			return;
+		}
+		for (const FViewSetup& Setup : Views)
+		{
+			const USceneCaptureComponent2D* Owner = Setup.OwnerComponent ? Setup.OwnerComponent : PrimaryComponent;
+			const UTempoTiledSceneCaptureComponent* Sensor = Cast<UTempoTiledSceneCaptureComponent>(Owner);
+			const float Duration = Sensor && Sensor->GetRate() > UE_KINDA_SMALL_NUMBER ? 1.0f / Sensor->GetRate() : 0.0f;
+			// Same size and scale as the engine's AddStreamingViewInfo.
+			const float Width = Setup.ViewRect.Width();
+			IStreamingManager::Get().AddViewInformation(
+				Setup.ViewLocation,
+				Width,
+				Width * Setup.ProjectionMatrix.M[0][0],
+				1.0f / FMath::Clamp(Owner->LODDistanceFactor, 0.2f, 1.0f),
+				/*bOverrideLocation=*/ false,
+				Duration,
+				/*InActorToBoost=*/ nullptr,
+				Owner->GetWorld());
+		}
+	}
+
 	// Mirrors SetupSceneViewExtensionsForSceneCapture (806-822). Small enough to reproduce.
 	void SetupViewExtensions(FSceneViewFamily& ViewFamily, TConstArrayView<FSceneView*> Views)
 	{
@@ -408,6 +443,7 @@ bool AddTilesRenderer(
 	}
 
 	TArray<FSceneView*> FamilyViews = SetupMultiViewFamily(ViewFamily, PrimaryComponent, bCaptureSceneColor, Views);
+	AddStreamingViews(Views, PrimaryComponent);
 
 	ViewFamily.SceneCaptureSource = CaptureSource;
 	ViewFamily.SceneCaptureCompositeMode = PrimaryComponent->CompositeMode;
