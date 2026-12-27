@@ -566,8 +566,9 @@ protected:
 	float UpsamplingFactor = 1.0f;
 
 	// How each tile of a multi-tile (fisheye) camera shapes its frustum. Aimed and Skewed cover the
-	// same image with a smaller UpsamplingFactor for the same sharpness, so lower UpsamplingFactor to
-	// turn them into savings; at the same UpsamplingFactor they render the same pixels, but sharper.
+	// same image with a smaller UpsamplingFactor for the same sharpness where a tile is sampled most
+	// sparsely, so lower UpsamplingFactor to turn them into savings. At the same UpsamplingFactor they
+	// render the same number of pixels, spread more evenly.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
 	ETempoTileFrustumFit TileFrustumFit = ETempoTileFrustumFit::Bounding;
 
