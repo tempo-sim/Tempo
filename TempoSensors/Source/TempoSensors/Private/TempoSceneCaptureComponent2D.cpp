@@ -500,9 +500,7 @@ void UTempoSceneCaptureComponent2D::ApplyDistortionMapToMaterial(UMaterialInstan
 }
 
 void UTempoSceneCaptureComponent2D::FillDistortionMap(UTexture2D* DistortionMap, const FLensModel& Model, const FIntPoint& OutputSizeXY,
-	double FOutput, const FIntPoint& RenderSizeXY,
-	double TanLeft, double TanRight, double TanTop, double TanBottom,
-	const FVector2D& PrincipalPoint)
+	const FDistortionRenderConfig& Config, const FVector2D& PrincipalPoint)
 {
 	if (!DistortionMap || OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0)
 	{
@@ -526,8 +524,8 @@ void UTempoSceneCaptureComponent2D::FillDistortionMap(UTexture2D* DistortionMap,
 
 	// UV linearly spans [TanLeft, TanRight] and [TanTop, TanBottom]. For symmetric frustums
 	// (TanLeft = -TanRight) this reduces to the legacy formula Render*FRender / RenderSize + 0.5.
-	const double InvTanWidth = 1.0 / (TanRight - TanLeft);
-	const double InvTanHeight = 1.0 / (TanBottom - TanTop);
+	const double InvTanWidth = 1.0 / (Config.TanRight - Config.TanLeft);
+	const double InvTanHeight = 1.0 / (Config.TanBottom - Config.TanTop);
 
 	// The PPM samples this map bilinearly at the render's resolution, UpsamplingFactor times the
 	// output's, so it blends neighboring texels. Pixels with no render point (beyond a fisheye
@@ -541,15 +539,15 @@ void UTempoSceneCaptureComponent2D::FillDistortionMap(UTexture2D* DistortionMap,
 	TBitArray<> Covered(false, NumTexels);
 	for (int V = 0; V < OutputSizeXY.Y; ++V)
 	{
-		const double OutputY = (V + 0.5 - OutputCy) / FOutput;
+		const double OutputY = (V + 0.5 - OutputCy) / Config.FOutput;
 		for (int U = 0; U < OutputSizeXY.X; ++U)
 		{
-			const double OutputX = (U + 0.5 - OutputCx) / FOutput;
+			const double OutputX = (U + 0.5 - OutputCx) / Config.FOutput;
 			const int32 Index = V * OutputSizeXY.X + U;
 			FVector2D Render;
-			if (Model.TryOutputToRender(OutputX, OutputY, Render))
+			if (Model.TryOutputToRender(OutputX, OutputY, Render) && Config.RenderPointToFrustum(Render, Render))
 			{
-				UVs[Index] = FVector2D((Render.X - TanLeft) * InvTanWidth, (Render.Y - TanTop) * InvTanHeight);
+				UVs[Index] = FVector2D((Render.X - Config.TanLeft) * InvTanWidth, (Render.Y - Config.TanTop) * InvTanHeight);
 				Covered[Index] = true;
 			}
 		}

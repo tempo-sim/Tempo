@@ -38,6 +38,13 @@ bool FTempoScreenToViewSpaceOffsetTest::RunTest(const FString& Parameters)
 		TestNearlyEqual(TEXT("View space X"), X, Point.X, 1e-3);
 		TestNearlyEqual(TEXT("View space Y"), Y, Point.Y, 1e-3);
 	}
+
+	// Skewed: a constant can only be exact halfway up the image.
+	FMatrix Skewed = Projection;
+	Skewed.M[1][0] = -0.2 * Projection.M[0][0];
+	const FVector2f SkewedOffset = TempoMultiViewCapture::GetScreenToViewSpaceOffset(Skewed);
+	const FVector4 Clip = Skewed.TransformFVector4(FVector4(130.0, 100.0 * SkewedOffset.Y, 100.0, 1.0));
+	TestNearlyEqual(TEXT("Skewed view space X on the center row"), (Clip.X / Clip.W / Skewed.M[0][0] + SkewedOffset.X) * Clip.W, 130.0, 1e-3);
 	return true;
 }
 

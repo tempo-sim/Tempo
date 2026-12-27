@@ -8,6 +8,7 @@
 #include "TempoMultiViewCapture.h"
 #include "TempoTiledSceneCaptureComponent.h"
 #include "TempoServer.h"
+#include "TempoLensModels.h"
 #include "TempoSensorsConstants.h"
 
 #include "CoreMinimal.h"
@@ -25,7 +26,6 @@ class FTempoMotionVectorRewarpViewExtension;
 class FTempoCustomDepthSkipViewExtension;
 class FTempoCameraExposureMeter;
 struct FLensModel;
-struct FDistortionRenderConfig;
 
 // Texture filter applied by the distortion post-process material when sampling the perspective
 // render target. Maps directly to the "FilterType" scalar parameter (Nearest=0, Bilinear=1,
@@ -300,6 +300,11 @@ struct FTempoCameraTile
 	double TanTop = -1.0;
 	double TanBottom = 1.0;
 
+	// How the fit turned and skewed the frustum away from RelativeRotation (set by
+	// InitTileDistortionMap; see FDistortionRenderConfig). FitRotation is in Unreal's axes.
+	FQuat FitRotation = FQuat::Identity;
+	double Skew = 0.0;
+
 	// Re-aim correction in parent r_d units: how far the optical axis sits from the tile's
 	// pixel-rect center. Zero for radial/single-capture tiles and for centered fisheye tiles;
 	// non-zero for off-axis fisheye tiles, whose aim is the axis of the cone bounding the tile rect.
@@ -560,6 +565,12 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo", meta=(UIMin=1.0, UIMax=4.0, ClampMin=1.0, ClampMax=4.0))
 	float UpsamplingFactor = 1.0f;
 
+	// How each tile of a multi-tile (fisheye) camera shapes its frustum. Aimed and Skewed cover the
+	// same image with a smaller UpsamplingFactor for the same sharpness, so lower UpsamplingFactor to
+	// turn them into savings; at the same UpsamplingFactor they render the same pixels, but sharper.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
+	ETempoTileFrustumFit TileFrustumFit = ETempoTileFrustumFit::Bounding;
+
 	// Rescales the object-motion part of each tile's motion vectors to span the interval since the
 	// tile last rendered. The engine advances object motion vectors once per scene tick, so a camera
 	// capturing every N ticks would otherwise hand TSR and Lumen vectors N times too short for every
@@ -723,6 +734,7 @@ protected:
 	FIntPoint SizeXY_Internal = FIntPoint(-1, -1);
 	int32 FeatherPixels_Internal = -1;
 	float UpsamplingFactor_Internal = -1.0f;
+	ETempoTileFrustumFit TileFrustumFit_Internal = ETempoTileFrustumFit::Bounding;
 	bool bAutoTextureFilterType_Internal = true;
 	ETempoTextureFilterType TextureFilterType_Internal = ETempoTextureFilterType::Bilinear;
 

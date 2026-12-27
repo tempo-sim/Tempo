@@ -1017,6 +1017,254 @@ TArray<FFisheyeTileLayout> ComputeFisheyeTileLayouts(const FLensModel& Model, do
 }
 
 // ----------------------------------------------------------------------------------------
+// Tile frustum fitting
+// ----------------------------------------------------------------------------------------
+
+bool FDistortionRenderConfig::RenderPointToFrustum(const FVector2D& RenderPoint, FVector2D& OutPoint) const
+{
+	if (RenderRotation.IsIdentity(0.0) && Skew == 0.0)
+	{
+		OutPoint = RenderPoint;
+		return true;
+	}
+	const FVector Ray = RenderRotation.UnrotateVector(FVector(RenderPoint.X, RenderPoint.Y, 1.0));
+	if (Ray.Z <= UE_DOUBLE_SMALL_NUMBER)
+	{
+		return false;
+	}
+	OutPoint = FVector2D((Ray.X + Skew * Ray.Y) / Ray.Z, Ray.Y / Ray.Z);
+	return true;
+}
+
+FQuat FDistortionRenderConfig::GetRenderRotationUE() const
+{
+	// Optical (right, down, forward) to Unreal (forward, right, up). The axes change handedness, which
+	// turns the sense of every rotation around: the vector part maps like an axis, then negates.
+	return FQuat(-RenderRotation.Z, -RenderRotation.X, RenderRotation.Y, RenderRotation.W);
+}
+
+namespace
+{
+	// A frustum as a tile fit searches it, in the tile's aim frame. Forward leans by the tangents
+	// (LeanX, LeanY); RasterX and RasterY are how far the render's horizontal and vertical directions
+	// turn from level in the plane facing the camera. Equal angles are a roll, their difference a skew.
+	struct FFrustumFitParams
+	{
+		double Values[4] = {0.0, 0.0, 0.0, 0.0};
+	};
+
+	struct FFrustumFitPose
+	{
+		FVector Forward;
+		FVector RasterX;
+		FVector RasterY;
+
+		explicit FFrustumFitPose(const FFrustumFitParams& Params)
+		{
+			Forward = FVector(FMath::Tan(Params.Values[0]), FMath::Tan(Params.Values[1]), 1.0).GetSafeNormal();
+			const FVector Right = FVector(Forward.Z, 0.0, -Forward.X).GetSafeNormal();
+			const FVector Down = FVector::CrossProduct(Forward, Right);
+			RasterX = FMath::Cos(Params.Values[2]) * Right + FMath::Sin(Params.Values[2]) * Down;
+			RasterY = -FMath::Sin(Params.Values[3]) * Right + FMath::Cos(Params.Values[3]) * Down;
+		}
+	};
+
+	// The rays a tile fit scores: the covered rect's outline, which its frustum must hold, and a grid
+	// of output pixels with their ray's change per output pixel, which set how densely it must sample.
+	struct FFrustumFitSamples
+	{
+		struct FPixel
+		{
+			FVector Ray;
+			FVector RayPerX;
+			FVector RayPerY;
+		};
+		TArray<FVector> Outline;
+		TArray<FPixel> Pixels;
+		FIntPoint SizeXY = FIntPoint::ZeroValue;
+
+		// Returns false if any sample has no render point.
+		bool Init(const FLensModel& Model, const FIntPoint& InSizeXY, double FOutput)
+		{
+			SizeXY = InSizeXY;
+			const auto GetRay = [&](double X, double Y, FVector& OutRay)
+			{
+				FVector2D Render;
+				if (!Model.TryOutputToRender((X - 0.5 * SizeXY.X) / FOutput, (Y - 0.5 * SizeXY.Y) / FOutput, Render))
+				{
+					return false;
+				}
+				OutRay = FVector(Render.X, Render.Y, 1.0);
+				return true;
+			};
+
+			constexpr int32 NumPerEdge = 33;
+			for (int32 I = 0; I < NumPerEdge; ++I)
+			{
+				const double Alpha = static_cast<double>(I) / (NumPerEdge - 1);
+				for (const FVector2D& Point : { FVector2D(Alpha, 0.0), FVector2D(Alpha, 1.0), FVector2D(0.0, Alpha), FVector2D(1.0, Alpha) })
+				{
+					if (!GetRay(Point.X * SizeXY.X, Point.Y * SizeXY.Y, Outline.AddDefaulted_GetRef()))
+					{
+						return false;
+					}
+				}
+			}
+
+			constexpr int32 NumPerAxis = 17;
+			constexpr double Step = 0.25;
+			for (int32 J = 0; J < NumPerAxis; ++J)
+			{
+				const double Y = 0.5 + (SizeXY.Y - 1.0) * J / (NumPerAxis - 1);
+				for (int32 I = 0; I < NumPerAxis; ++I)
+				{
+					const double X = 0.5 + (SizeXY.X - 1.0) * I / (NumPerAxis - 1);
+					FPixel& Pixel = Pixels.AddDefaulted_GetRef();
+					FVector XPlus, XMinus, YPlus, YMinus;
+					if (!GetRay(X, Y, Pixel.Ray) || !GetRay(X + Step, Y, XPlus) || !GetRay(X - Step, Y, XMinus)
+						|| !GetRay(X, Y + Step, YPlus) || !GetRay(X, Y - Step, YMinus))
+					{
+						return false;
+					}
+					Pixel.RayPerX = (XPlus - XMinus) / (2.0 * Step);
+					Pixel.RayPerY = (YPlus - YMinus) / (2.0 * Step);
+				}
+			}
+			return true;
+		}
+	};
+
+	// The frustum's bounds in the plane facing the camera, along its raster directions. Returns false
+	// if it would have to open past 85 degrees, as ComputeRenderConfig never does.
+	bool ComputeFitBounds(const FFrustumFitSamples& Samples, const FFrustumFitPose& Pose, FBox2D& OutBounds)
+	{
+		static const double MinForward = FMath::Cos(FMath::DegreesToRadians(85.0));
+		OutBounds.Init();
+		for (const FVector& Ray : Samples.Outline)
+		{
+			const double Forward = Ray | Pose.Forward;
+			if (Forward < MinForward * Ray.Size())
+			{
+				return false;
+			}
+			OutBounds += FVector2D(Ray | Pose.RasterX, Ray | Pose.RasterY) / Forward;
+		}
+		return true;
+	}
+
+	// The UpsamplingFactor the frustum needs for one render pixel per output pixel, in the sparsest
+	// direction at the sparsest pixel. See ComputeSamplingSigmas in TempoCamera.cpp.
+	double ComputeFitRequiredUpsampling(const FFrustumFitSamples& Samples, const FFrustumFitParams& Params)
+	{
+		const FFrustumFitPose Pose(Params);
+		FBox2D Bounds;
+		if (!ComputeFitBounds(Samples, Pose, Bounds))
+		{
+			return TNumericLimits<double>::Max();
+		}
+		const FVector2D PixelsPerTan = FVector2D(Samples.SizeXY) / Bounds.GetSize();
+		double MinSigmaSquared = TNumericLimits<double>::Max();
+		for (const FFrustumFitSamples::FPixel& Pixel : Samples.Pixels)
+		{
+			const double InvForward = 1.0 / (Pixel.Ray | Pose.Forward);
+			const FVector2D Point = FVector2D(Pixel.Ray | Pose.RasterX, Pixel.Ray | Pose.RasterY) * InvForward;
+			const auto PixelsPer = [&](const FVector& RayPer)
+			{
+				return (FVector2D(RayPer | Pose.RasterX, RayPer | Pose.RasterY) - Point * (RayPer | Pose.Forward)) * InvForward * PixelsPerTan;
+			};
+			const FVector2D PerX = PixelsPer(Pixel.RayPerX);
+			const FVector2D PerY = PixelsPer(Pixel.RayPerY);
+			const double SumSquares = PerX.SizeSquared() + PerY.SizeSquared();
+			const double Det = FVector2D::CrossProduct(PerX, PerY);
+			MinSigmaSquared = FMath::Min(MinSigmaSquared,
+				0.5 * (SumSquares - FMath::Sqrt(FMath::Max(0.0, SumSquares * SumSquares - 4.0 * Det * Det))));
+		}
+		return MinSigmaSquared > 0.0 ? 1.0 / FMath::Sqrt(MinSigmaSquared) : TNumericLimits<double>::Max();
+	}
+}
+
+bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, ETempoTileFrustumFit Fit, FDistortionRenderConfig& Config)
+{
+	if (Fit == ETempoTileFrustumFit::Bounding || OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0 || Config.FOutput <= 0.0)
+	{
+		return false;
+	}
+	FFrustumFitSamples Samples;
+	if (!Samples.Init(Model, OutputSizeXY, Config.FOutput))
+	{
+		return false;
+	}
+
+	// Steepest descent over single parameters and pairs, halving the step whenever nothing improves.
+	// Every move is tried both ways and the best taken, so a mirrored tile takes the mirrored path.
+	constexpr double MoveDirections[][4] = {
+		{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}, {0, 0, 1, 1}, {0, 0, 1, -1}, {1, 1, 0, 0}, {1, -1, 0, 0} };
+	constexpr double MinImprovement = 1e-4;
+	// The search takes a few dozen steps; this only bounds it.
+	constexpr int32 MaxSteps = 200;
+
+	FFrustumFitParams Best;
+	const double StartRequired = ComputeFitRequiredUpsampling(Samples, Best);
+	double BestRequired = StartRequired;
+	double StepRadians = FMath::DegreesToRadians(8.0);
+	for (int32 StepIndex = 0; StepIndex < MaxSteps && StepRadians > FMath::DegreesToRadians(0.2); ++StepIndex)
+	{
+		FFrustumFitParams StepBest;
+		double StepRequired = TNumericLimits<double>::Max();
+		for (const double (&Move)[4] : MoveDirections)
+		{
+			if (Fit != ETempoTileFrustumFit::Skewed && Move[2] != Move[3])
+			{
+				continue;
+			}
+			for (const double Sign : {1.0, -1.0})
+			{
+				FFrustumFitParams Params = Best;
+				for (int32 I = 0; I < 4; ++I)
+				{
+					Params.Values[I] += Sign * StepRadians * Move[I];
+				}
+				const double Required = ComputeFitRequiredUpsampling(Samples, Params);
+				if (Required < StepRequired)
+				{
+					StepRequired = Required;
+					StepBest = Params;
+				}
+			}
+		}
+		if (StepRequired < BestRequired * (1.0 - MinImprovement))
+		{
+			Best = StepBest;
+			BestRequired = StepRequired;
+		}
+		else
+		{
+			StepRadians *= 0.5;
+		}
+	}
+	if (BestRequired > 0.99 * StartRequired)
+	{
+		return false;
+	}
+
+	const FFrustumFitPose Pose(Best);
+	FBox2D Bounds;
+	verify(ComputeFitBounds(Samples, Pose, Bounds));
+	// A level image has its rows across the camera, so the camera's down is RasterY and its right is
+	// perpendicular to it. What is left of RasterX along down is the skew.
+	const FVector Down = Pose.RasterY;
+	const FVector Right = FVector::CrossProduct(Down, Pose.Forward);
+	const double RasterXAlongRight = Pose.RasterX | Right;
+	Config.Skew = (Pose.RasterX | Down) / RasterXAlongRight;
+	Config.RenderRotation = FQuat(FMatrix(Right, Down, Pose.Forward, FVector::ZeroVector));
+	Config.TanLeft = Bounds.Min.X / RasterXAlongRight;
+	Config.TanRight = Bounds.Max.X / RasterXAlongRight;
+	Config.TanTop = Bounds.Min.Y;
+	Config.TanBottom = Bounds.Max.Y;
+	return true;
+}
+
+// ----------------------------------------------------------------------------------------
 // Double Sphere
 // ----------------------------------------------------------------------------------------
 

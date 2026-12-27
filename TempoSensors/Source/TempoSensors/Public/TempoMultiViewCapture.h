@@ -174,6 +174,10 @@ namespace TempoMultiViewCapture
 	// shaders that rebuild view space positions from it (ScreenToViewPos in Common.ush: Lumen's short
 	// range AO and GTAO/SSAO) measure them from the optical axis, so on an off-axis tile they see the
 	// whole surface leaning, by the angle between the axis and the tile's center.
+	//
+	// Exact for an upright projection. A skewed one (M[1][0]) also needs a term that grows with height,
+	// which the constant can't carry, so there this is right at the center and off toward the top and
+	// bottom by the skew.
 	TEMPOSENSORS_API FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix);
 
 	// Render thread, after visibility and before the base pass. Marks a view being rendered as

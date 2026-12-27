@@ -557,20 +557,15 @@ protected:
 	static void ApplyDistortionMapToMaterial(UMaterialInstanceDynamic* MaterialInstance, UTexture2D* DistortionMap);
 
 	// Fill the distortion map texture using the given distortion model.
-	// OutputSizeXY / FOutput describe the output (distorted) image (loop bounds + normalization).
-	// RenderSizeXY plus the signed Tan{Left,Right,Top,Bottom} bounds describe the render
-	// (perspective) image — the UV [0,1] range maps linearly across [TanLeft, TanRight] and
-	// [TanTop, TanBottom]. Off-axis frustums collapse the wasted regions of a symmetric frustum
-	// and write the same UV semantics; old call sites get unchanged behavior by passing
-	// TanLeft = -TanRight and TanTop = -TanBottom.
+	// OutputSizeXY and Config.FOutput describe the output (distorted) image (loop bounds + normalization).
+	// Config describes the render (perspective) image — the UV [0,1] range maps linearly across
+	// [TanLeft, TanRight] and [TanTop, TanBottom], after Config's rotation and skew.
 	// PrincipalPoint is the optical center as a normalized offset from the output rect center
 	// (X right, Y down, in fractions of width/height); (0,0) = centered. The pixel-to-normalized
 	// conversion is taken about this point so an off-center principal point shifts the distortion
 	// center accordingly. Must match the PrincipalPoint passed to the model's ComputeRenderConfig.
 	static void FillDistortionMap(UTexture2D* DistortionMap, const FLensModel& Model,
-		const FIntPoint& OutputSizeXY, double FOutput,
-		const FIntPoint& RenderSizeXY,
-		double TanLeft, double TanRight, double TanTop, double TanBottom,
+		const FIntPoint& OutputSizeXY, const FDistortionRenderConfig& Config,
 		const FVector2D& PrincipalPoint = FVector2D::ZeroVector);
 
 	// Gets the number of pending texture reads
