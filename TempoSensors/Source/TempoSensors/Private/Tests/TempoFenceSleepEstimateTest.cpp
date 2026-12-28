@@ -17,7 +17,7 @@ namespace
 	constexpr EAutomationTestFlags TempoSleepEstimateTestFlags =
 		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
 
-	constexpr double Tolerance = 1e-9;
+	constexpr double SleepTolerance = 1e-9;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoFenceSleepEstimateTest,
@@ -25,16 +25,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoFenceSleepEstimateTest,
 bool FTempoFenceSleepEstimateTest::RunTest(const FString& Parameters)
 {
 	FTempoFenceSleepEstimate Estimate;
-	TestEqual(TEXT("no estimate, no sleep"), Estimate.SleepUntil(), 0.0, Tolerance);
+	TestEqual(TEXT("no estimate, no sleep"), Estimate.SleepUntil(), 0.0, SleepTolerance);
 
 	Estimate.Measured(0.020);
-	TestEqual(TEXT("first measurement is adopted"), Estimate.Seconds, 0.020, Tolerance);
-	TestEqual(TEXT("sleeps to the margin before it"), Estimate.SleepUntil(), 0.020 - FTempoFenceSleepEstimate::SpinMargin, Tolerance);
+	TestEqual(TEXT("first measurement is adopted"), Estimate.Seconds, 0.020, SleepTolerance);
+	TestEqual(TEXT("sleeps to the margin before it"), Estimate.SleepUntil(), 0.020 - FTempoFenceSleepEstimate::SpinMargin, SleepTolerance);
 
 	Estimate.Measured(0.030);
-	TestEqual(TEXT("a longer time raises it slowly"), Estimate.Seconds, 0.0202, Tolerance);
+	TestEqual(TEXT("a longer time raises it slowly"), Estimate.Seconds, 0.0202, SleepTolerance);
 	Estimate.Measured(0.012);
-	TestEqual(TEXT("a shorter time lowers it at once"), Estimate.Seconds, 0.012, Tolerance);
+	TestEqual(TEXT("a shorter time lowers it at once"), Estimate.Seconds, 0.012, SleepTolerance);
 
 	// The sensor speeds up to 5 ms. Each read sleeps past the signal until the estimate is below it.
 	Estimate.Seconds = 0.020;
@@ -47,7 +47,7 @@ bool FTempoFenceSleepEstimateTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("recovers from a speed-up within three reads"), LateReads <= 3);
 
 	Estimate.Seconds = 0.0003;
-	TestEqual(TEXT("an estimate inside the margin gives no sleep"), Estimate.SleepUntil(), 0.0, Tolerance);
+	TestEqual(TEXT("an estimate inside the margin gives no sleep"), Estimate.SleepUntil(), 0.0, SleepTolerance);
 
 	return true;
 }
