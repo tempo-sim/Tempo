@@ -18,6 +18,9 @@ namespace TempoCarlaBridge
 
 	void EncodeDepthImage(const float* DepthsMeters, int32 Width, int32 Height, TArray<FColor>& PixelsOut);
 
+	// CARLA's semantic segmentation encoding: the class in R. ClassOfLabel, if not empty, maps the labels.
+	void EncodeLabelImage(const uint8* Labels, int32 Width, int32 Height, const TMap<uint8, uint8>& ClassOfLabel, TArray<FColor>& PixelsOut);
+
 	// The part of a lidar's rotation it covers in one tick. CARLA's lidar turns through its horizontal
 	// field of view at its rotation frequency, and each measurement has only the points of its tick.
 	struct FLidarSweep

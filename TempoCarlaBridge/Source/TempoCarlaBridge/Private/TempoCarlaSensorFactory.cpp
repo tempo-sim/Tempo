@@ -51,6 +51,7 @@ TArray<FActorDefinition> ATempoCarlaSensorFactory::GetDefinitions()
 	};
 	AddSensor(ASceneCaptureCamera::GetSensorDefinition(), TEXT("sensor.camera.tempo_rgb"), ATempoCarlaCamera::StaticClass());
 	AddSensor(ADepthCamera::GetSensorDefinition(), TEXT("sensor.camera.tempo_depth"), ATempoCarlaDepthCamera::StaticClass());
+	AddSensor(ASemanticSegmentationCamera::GetSensorDefinition(), TEXT("sensor.camera.tempo_semantic_segmentation"), ATempoCarlaSemanticSegmentationCamera::StaticClass());
 	AddSensor(ARayCastLidar::GetSensorDefinition(), TEXT("sensor.lidar.tempo"), ATempoCarlaLidar::StaticClass());
 	return Definitions;
 }

@@ -25,6 +25,9 @@ public:
 	// Takes the post-process settings the CARLA camera overrides. Once it has begun play, when they are final.
 	void ApplyPostProcess(const ASceneCaptureSensor& Sensor);
 
+	// Whether the two cameras' images would show the same thing, pixel for pixel, apart from their look.
+	bool SeesSameAs(const UTempoCarlaCameraComponent& Other) const;
+
 protected:
 	// CARLA decides when this captures.
 	virtual bool ShouldManageOwnTimer() const override { return false; }

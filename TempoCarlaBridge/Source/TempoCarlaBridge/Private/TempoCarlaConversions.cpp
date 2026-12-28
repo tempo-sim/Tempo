@@ -49,6 +49,25 @@ namespace TempoCarlaBridge
 			}
 		});
 	}
+	void EncodeLabelImage(const uint8* Labels, int32 Width, int32 Height, const TMap<uint8, uint8>& ClassOfLabel, TArray<FColor>& PixelsOut)
+	{
+		FColor Colors[256];
+		for (int32 Label = 0; Label < 256; ++Label)
+		{
+			const uint8 Class = ClassOfLabel.IsEmpty() ? static_cast<uint8>(Label) : ClassOfLabel.FindRef(static_cast<uint8>(Label));
+			Colors[Label] = FColor(Class, 0, 0, 255);
+		}
+		PixelsOut.SetNumUninitialized(Width * Height);
+		FColor* const Pixels = PixelsOut.GetData();
+		ParallelFor(Height, [&Colors, Labels, Pixels, Width](int32 Row)
+		{
+			for (int32 Index = Row * Width; Index < (Row + 1) * Width; ++Index)
+			{
+				Pixels[Index] = Colors[Labels[Index]];
+			}
+		});
+	}
+
 
 	FLidarSweep FLidarSweep::Make(double Start, double RotationFrequency, double HorizontalFOV, double DeltaSeconds)
 	{
