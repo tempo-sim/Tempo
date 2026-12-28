@@ -3,16 +3,24 @@
 #include "TempoCarlaBridgeSubsystem.h"
 
 #include "TempoCarlaBridge.h"
+#include "TempoCarlaComponents.h"
 #include "TempoCarlaSensorFactory.h"
 #include "TempoCarlaBridgeSettings.h"
+
+#include "TempoActorLabeler.h"
+#include "TempoLabelTypes.h"
 #include "TempoSensorServiceSubsystem.h"
+#include "TempoSensorsSettings.h"
 
 #include "TempoCarlaMacros.h"
 #include "Carla/Actor/ActorDispatcher.h"
 #include "Carla/Game/CarlaEpisode.h"
 #include "Carla/Game/CarlaGameModeBase.h"
-#include "Carla/Sensor/Sensor.h"
+#include "Carla/Game/Tagger.h"
+#include "Carla/Sensor/SceneCaptureSensor.h"
 
+#include "Engine/DataTable.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 
 void UTempoCarlaBridgeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
@@ -45,7 +53,7 @@ void UTempoCarlaBridgeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	}
 	Dispatcher->Bind(*SensorFactory);
 	UE_LOG(LogTempoCarlaBridge, Log, TEXT("Added Tempo's sensors to CARLA%s"),
-		GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors() ? TEXT(", in place of its own rgb, depth and ray_cast") : TEXT(""));
+		GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors() ? TEXT(", in place of its own rgb, depth, semantic_segmentation and ray_cast") : TEXT(""));
 
 	if (UTempoSensorServiceSubsystem* const Sensors = InWorld.GetSubsystem<UTempoSensorServiceSubsystem>())
 	{
@@ -58,8 +66,113 @@ void UTempoCarlaBridgeSubsystem::OnCaptureTriggered(const ASensor& Sensor)
 	bFlushNextCaptures |= Sensor.GetEpisode().GetSettings().bSynchronousMode;
 }
 
+void UTempoCarlaBridgeSubsystem::AddCamera(ASceneCaptureSensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor)
+{
+	Cameras.Add({ &Sensor, &Camera, bColor });
+}
+
+void UTempoCarlaBridgeSubsystem::RemoveCamera(const ASceneCaptureSensor& Sensor)
+{
+	Cameras.RemoveAll([&Sensor](const FCamera& Camera) { return Camera.Sensor.Get(/*bEvenIfPendingKill=*/true) == &Sensor; });
+}
+
+UTempoCarlaCameraComponent& UTempoCarlaBridgeSubsystem::GetCameraToShare(UTempoCarlaCameraComponent& Camera) const
+{
+	if (!GetDefault<UTempoCarlaBridgeSettings>()->GetShareCameraRenders())
+	{
+		return Camera;
+	}
+	// The first color camera, or else the first camera, so that every sensor in the same place gets the
+	// same answer. One nobody listens to may be there for something else, with settings that cost more.
+	UTempoCarlaCameraComponent* First = nullptr;
+	for (const FCamera& Other : Cameras)
+	{
+		UTempoCarlaCameraComponent* const Component = Other.Component.Get();
+		ASceneCaptureSensor* const Sensor = Other.Sensor.Get();
+		if (!Component || !Sensor || !Sensor->AreClientsListening() || !Component->SeesSameAs(Camera))
+		{
+			continue;
+		}
+		if (Other.bColor)
+		{
+			return *Component;
+		}
+		if (!First)
+		{
+			First = Component;
+		}
+	}
+	return First ? *First : Camera;
+}
+
+void UTempoCarlaBridgeSubsystem::UseCarlaLabels()
+{
+	if (bUsesCarlaLabels || !GetDefault<UTempoCarlaBridgeSettings>()->GetUseCarlaLabels())
+	{
+		return;
+	}
+	bUsesCarlaLabels = true;
+
+	using ELabel = carla::rpc::CityObjectLabel;
+	UDataTable* const Table = NewObject<UDataTable>(GetTransientPackage(), NAME_None, RF_Transient);
+	Table->RowStruct = FSemanticLabel::StaticStruct();
+	// What has no class is 0 in both.
+	Table->AddRow(GNoLabelRowName, FSemanticLabel());
+	for (int32 Id = 1; Id <= static_cast<int32>(ELabel::Rock); ++Id)
+	{
+		const ELabel Label = static_cast<ELabel>(Id);
+		const FName Tag(*ATagger::GetTagAsString(Label));
+		FSemanticLabel Row;
+		Row.Label = Id;
+		Row.bPanopticInstanced = ATagger::IsThing(Label);
+		Row.ComponentTags.Add(Tag);
+		Table->AddRow(Tag, Row);
+	}
+	UE_LOG(LogTempoCarlaBridge, Log, TEXT("Labeling the world with CARLA's classes"));
+	// Labels everything there is.
+	GetMutableDefault<UTempoSensorsSettings>()->SetRuntimeSemanticLabelTable(Table);
+
+	GetWorld()->AddOnActorSpawnedHandler(FOnActorSpawned::FDelegate::CreateWeakLambda(this, [this](AActor* Actor)
+	{
+		NewActors.Add(Actor);
+	}));
+	FWorldDelegates::LevelAddedToWorld.AddWeakLambda(this, [this](ULevel* Level, UWorld* World)
+	{
+		if (Level && World == GetWorld())
+		{
+			for (AActor* const Actor : Level->Actors)
+			{
+				NewActors.Add(Actor);
+			}
+		}
+	});
+}
+
+void UTempoCarlaBridgeSubsystem::LabelNewActors()
+{
+	if (NewActors.IsEmpty())
+	{
+		return;
+	}
+	const TArray<TWeakObjectPtr<AActor>> Actors = MoveTemp(NewActors);
+	NewActors.Reset();
+	if (UTempoActorLabeler* const Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
+	{
+		for (const TWeakObjectPtr<AActor>& Actor : Actors)
+		{
+			if (Actor.IsValid())
+			{
+				Labeler->OnComponentTagsChanged(Actor.Get());
+			}
+		}
+	}
+}
+
 void UTempoCarlaBridgeSubsystem::OnCapturesSubmitted()
 {
+	// Also when no camera asked, so that the list does not grow.
+	LabelNewActors();
+
 	if (!bFlushNextCaptures)
 	{
 		return;

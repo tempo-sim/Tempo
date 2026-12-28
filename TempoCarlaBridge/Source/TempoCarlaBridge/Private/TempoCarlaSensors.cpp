@@ -8,6 +8,9 @@
 #include "TempoCarlaBridgeSettings.h"
 #include "TempoCarlaBridgeSubsystem.h"
 
+#include "TempoActorLabeler.h"
+#include "TempoSensorsSettings.h"
+
 #include "Engine/World.h"
 #include "Misc/App.h"
 #include "Misc/ScopeLock.h"
@@ -43,6 +46,53 @@ namespace
 		if (UTempoCarlaBridgeSubsystem* const Subsystem = Sensor.GetWorld()->GetSubsystem<UTempoCarlaBridgeSubsystem>())
 		{
 			Subsystem->OnCaptureTriggered(Sensor);
+		}
+	}
+
+	UTempoCarlaBridgeSubsystem* GetBridge(const AActor& Sensor)
+	{
+		return Sensor.GetWorld()->GetSubsystem<UTempoCarlaBridgeSubsystem>();
+	}
+
+	// Asks Camera for a measurement of this tick, which Send gets on any thread, if Sensor is still in play.
+	template <typename RequestType, typename SendType>
+	void RequestFrom(UTempoCarlaCameraComponent& Camera, ASensor& Sensor, const TSharedRef<FTempoCarlaReceiver>& Receiver, RequestType Request, SendType Send)
+	{
+		using FMeasurement = typename RequestType::FMeasurement;
+		Request.Respond = [Receiver, CaptureId = FCaptureId(Sensor), Context = ASensor::MakeCaptureContext(Sensor), Send = MoveTemp(Send)]
+			(const FMeasurement& Measurement, const FTempoMeasurementStatus& Status)
+		{
+			if (CaptureId.Matches(Measurement, Status))
+			{
+				Receiver->Receive([&] { Send(Measurement, Context); });
+			}
+		};
+		Camera.RequestMeasurement(MoveTemp(Request));
+		// Any number of these before the end of the tick make one capture.
+		TriggerCapture(Sensor, Camera);
+	}
+
+	UTempoCarlaCameraComponent& GetCameraToShare(const AActor& Sensor, UTempoCarlaCameraComponent& Camera)
+	{
+		const UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(Sensor);
+		return Bridge ? Bridge->GetCameraToShare(Camera) : Camera;
+	}
+
+	void BeginCamera(ASceneCaptureSensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor)
+	{
+		Camera.ApplyPostProcess(Sensor);
+		if (UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(Sensor))
+		{
+			Bridge->AddCamera(Sensor, Camera, bColor);
+		}
+	}
+
+	void EndCamera(const ASceneCaptureSensor& Sensor, FTempoCarlaReceiver& Receiver)
+	{
+		Receiver.Close();
+		if (UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(Sensor))
+		{
+			Bridge->RemoveCamera(Sensor);
 		}
 	}
 
@@ -85,7 +135,13 @@ void ATempoCarlaCamera::Set(const FActorDescription& ActorDescription)
 void ATempoCarlaCamera::BeginPlay()
 {
 	Super::BeginPlay();
-	TempoCamera->ApplyPostProcess(*this);
+	BeginCamera(*this, *TempoCamera, /*bColor=*/true);
+}
+
+void ATempoCarlaCamera::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	EndCamera(*this, *Receiver);
+	Super::EndPlay(EndPlayReason);
 }
 
 void ATempoCarlaCamera::PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
@@ -100,18 +156,11 @@ void ATempoCarlaCamera::PostPhysTick(UWorld* World, ELevelTick TickType, float D
 
 	FColorImageRequest Request;
 	Request.Format = ETempoColorFormat::BGRA8;
-	// Responses can come on a worker thread. The component waits for them as it ends play, which is before
-	// CARLA closes the sensor's stream, so this and the stream outlive them.
-	Request.Respond = [this, CaptureId = FCaptureId(*this), Context = MakeCaptureContext(*this)](const FTempoColorImage& Image, const FTempoMeasurementStatus& Status)
+	RequestFrom(*TempoCamera, *this, Receiver, MoveTemp(Request), [this](const FTempoColorImage& Image, const FSensorCaptureContext& Context)
 	{
-		if (CaptureId.Matches(Image, Status))
-		{
-			SendDataToClient(static_cast<ASceneCaptureCamera&>(*this),
-				TArrayView<const FColor>(reinterpret_cast<const FColor*>(Image.GetData()), Image.Width * Image.Height), Context);
-		}
-	};
-	TempoCamera->RequestMeasurement(MoveTemp(Request));
-	TriggerCapture(*this, *TempoCamera);
+		SendDataToClient(static_cast<ASceneCaptureCamera&>(*this),
+			TArrayView<const FColor>(reinterpret_cast<const FColor*>(Image.GetData()), Image.Width * Image.Height), Context);
+	});
 }
 
 // ------------------------------------------------------------------------------------
@@ -127,17 +176,25 @@ ATempoCarlaDepthCamera::ATempoCarlaDepthCamera(const FObjectInitializer& ObjectI
 void ATempoCarlaDepthCamera::Set(const FActorDescription& ActorDescription)
 {
 	Super::Set(ActorDescription);
+	// CARLA calls this before the spawn finishes, so before the component allocates anything.
 	TempoCamera->Configure(*this);
 }
 
 void ATempoCarlaDepthCamera::BeginPlay()
 {
 	Super::BeginPlay();
-	TempoCamera->ApplyPostProcess(*this);
+	BeginCamera(*this, *TempoCamera, /*bColor=*/false);
+}
+
+void ATempoCarlaDepthCamera::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	EndCamera(*this, *Receiver);
+	Super::EndPlay(EndPlayReason);
 }
 
 void ATempoCarlaDepthCamera::PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
+	// Past CARLA's cameras, which would render here.
 	ASensor::PostPhysTick(World, TickType, DeltaSeconds);
 
 	if (!FApp::CanEverRender() || !AreClientsListening())
@@ -145,18 +202,81 @@ void ATempoCarlaDepthCamera::PostPhysTick(UWorld* World, ELevelTick TickType, fl
 		return;
 	}
 
-	FDepthImageRequest Request;
-	Request.Respond = [this, CaptureId = FCaptureId(*this), Context = MakeCaptureContext(*this)](const FTempoDepthImage& Image, const FTempoMeasurementStatus& Status)
+	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FDepthImageRequest(), [this](const FTempoDepthImage& Image, const FSensorCaptureContext& Context)
 	{
-		if (CaptureId.Matches(Image, Status))
+		TArray<FColor> Pixels;
+		TempoCarlaBridge::EncodeDepthImage(Image.GetDepths(), Image.Width, Image.Height, Pixels);
+		SendDataToClient(static_cast<ADepthCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
+	});
+}
+
+// ------------------------------------------------------------------------------------
+// Semantic segmentation camera
+// ------------------------------------------------------------------------------------
+
+ATempoCarlaSemanticSegmentationCamera::ATempoCarlaSemanticSegmentationCamera(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	TempoCamera = CreateTempoSensor<UTempoCarlaCameraComponent>(*this, TEXT("TempoCamera"));
+}
+
+void ATempoCarlaSemanticSegmentationCamera::Set(const FActorDescription& ActorDescription)
+{
+	Super::Set(ActorDescription);
+	// CARLA calls this before the spawn finishes, so before the component allocates anything.
+	TempoCamera->Configure(*this);
+}
+
+void ATempoCarlaSemanticSegmentationCamera::BeginPlay()
+{
+	Super::BeginPlay();
+	BeginCamera(*this, *TempoCamera, /*bColor=*/false);
+	if (UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(*this))
+	{
+		Bridge->UseCarlaLabels();
+	}
+}
+
+void ATempoCarlaSemanticSegmentationCamera::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	EndCamera(*this, *Receiver);
+	Super::EndPlay(EndPlayReason);
+}
+
+void ATempoCarlaSemanticSegmentationCamera::PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+{
+	// Past CARLA's cameras, which would render here.
+	ASensor::PostPhysTick(World, TickType, DeltaSeconds);
+
+	if (!FApp::CanEverRender() || !AreClientsListening())
+	{
+		return;
+	}
+
+	if (UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(*this))
+	{
+		Bridge->LabelNewActors();
+	}
+
+	// In the other label modes the image has instance IDs, which these are the classes of.
+	TMap<uint8, uint8> ClassOfLabel;
+	if (GetDefault<UTempoSensorsSettings>()->GetLabelType() != ELabelType::Semantic)
+	{
+		if (const UTempoActorLabeler* const Labeler = World->GetSubsystem<UTempoActorLabeler>())
 		{
-			TArray<FColor> Pixels;
-			TempoCarlaBridge::EncodeDepthImage(Image.GetDepths(), Image.Width, Image.Height, Pixels);
-			SendDataToClient(static_cast<ADepthCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
+			ClassOfLabel = Labeler->GetInstanceToSemanticIdMap();
 		}
-	};
-	TempoCamera->RequestMeasurement(MoveTemp(Request));
-	TriggerCapture(*this, *TempoCamera);
+		// Never empty, which would mean the labels are classes.
+		ClassOfLabel.Add(0, 0);
+	}
+
+	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FLabelImageRequest(),
+		[this, ClassOfLabel = MoveTemp(ClassOfLabel)](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
+	{
+		TArray<FColor> Pixels;
+		TempoCarlaBridge::EncodeLabelImage(Image.GetData(), Image.Width, Image.Height, ClassOfLabel, Pixels);
+		SendDataToClient(static_cast<ASemanticSegmentationCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
+	});
 }
 
 // ------------------------------------------------------------------------------------

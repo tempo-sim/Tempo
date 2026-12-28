@@ -1276,6 +1276,14 @@ void UTempoActorLabeler::LabelActor(AActor* Actor)
 	LabelAllComponents(Actor, ActorIdPair);
 }
 
+void UTempoActorLabeler::OnComponentTagsChanged(AActor* Actor)
+{
+	if (IsValid(Actor) && SemanticLabelTable)
+	{
+		LabelActor(Actor);
+	}
+}
+
 TOptional<int32> UTempoActorLabeler::GetActorLabelValue(const AActor* Actor) const
 {
 	if (!Actor)

@@ -58,6 +58,22 @@ void UTempoCarlaCameraComponent::ApplyPostProcess(const ASceneCaptureSensor& Sen
 	}
 }
 
+bool UTempoCarlaCameraComponent::SeesSameAs(const UTempoCarlaCameraComponent& Other) const
+{
+	if (this == &Other)
+	{
+		return true;
+	}
+	// Sensors attached in the same place to the same actor differ by rounding alone.
+	constexpr double MaxDistance = 0.01;
+	constexpr double MaxAngle = 1e-5;
+	const FTransform& Transform = GetComponentTransform();
+	const FTransform& OtherTransform = Other.GetComponentTransform();
+	return SizeXY == Other.SizeXY && FOVAngle == Other.FOVAngle
+		&& Transform.GetLocation().Equals(OtherTransform.GetLocation(), MaxDistance)
+		&& Transform.GetRotation().AngularDistance(OtherTransform.GetRotation()) < MaxAngle;
+}
+
 void UTempoCarlaLidarComponent::Configure(const FLidarDescription& Description)
 {
 	const int32 Channels = FMath::Max(1, static_cast<int32>(Description.Channels));

@@ -23,13 +23,15 @@ public:
 	// Also true with -TempoCarlaReplaceSensors on the command line.
 	bool GetReplaceCarlaSensors() const;
 	bool GetUseCarlaPostProcess() const { return bUseCarlaPostProcess; }
+	bool GetShareCameraRenders() const { return bShareCameraRenders; }
+	bool GetUseCarlaLabels() const { return bUseCarlaLabels; }
 	bool GetUseCarlaIntensity() const { return bUseCarlaIntensity; }
 	bool GetSimulateLidarParticipatingMedia() const { return bSimulateLidarParticipatingMedia; }
 	float GetLidarBeamDivergence() const { return LidarBeamDivergence; }
 
 protected:
-	// Whether spawning CARLA's own sensor.camera.rgb, sensor.camera.depth or sensor.lidar.ray_cast
-	// spawns Tempo's sensor, so that clients need no change at all. Tempo's sensors are always also
+	// Whether spawning CARLA's own sensor.camera.rgb, sensor.camera.depth,
+	// sensor.camera.semantic_segmentation or sensor.lidar.ray_cast spawns Tempo's sensor, so that clients need no change at all. Tempo's sensors are always also
 	// there under names of their own (sensor.camera.tempo_rgb and so on). Read as a map loads.
 	UPROPERTY(EditAnywhere, Config, Category="Sensors")
 	bool bReplaceCarlaSensors = false;
@@ -38,6 +40,18 @@ protected:
 	// would have used, rather than Tempo's own.
 	UPROPERTY(EditAnywhere, Config, Category="Camera")
 	bool bUseCarlaPostProcess = true;
+
+	// Whether depth and semantic segmentation cameras take their images from the render of a camera with
+	// the same pose, image size and field of view, a color camera if there is one, rather than rendering
+	// the same view again.
+	UPROPERTY(EditAnywhere, Config, Category="Camera")
+	bool bShareCameraRenders = true;
+
+	// Whether the first semantic segmentation camera gives Tempo a label table with CARLA's classes and
+	// IDs, for every Tempo sensor in the world, in place of the project's own. Without it the cameras send
+	// whatever labels Tempo is set up with.
+	UPROPERTY(EditAnywhere, Config, Category="Camera")
+	bool bUseCarlaLabels = true;
 
 	// Whether lidar intensity is CARLA's, which depends on distance and atmosphere_attenuation_rate
 	// alone. If not, it is Tempo's, which also depends on the angle the beam meets the surface at. The
