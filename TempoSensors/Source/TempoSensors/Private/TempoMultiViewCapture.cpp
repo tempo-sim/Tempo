@@ -70,6 +70,54 @@ namespace TempoMultiViewCapture
 {
 namespace
 {
+	TAutoConsoleVariable<bool> CVarCorrectOffAxisScreenSpace(
+		TEXT("TempoSensors.MultiViewCapture.CorrectOffAxisScreenSpace"),
+		true,
+		TEXT("Correct the view constant that screen space ambient occlusion rebuilds positions from, which the engine computes as if every projection were symmetric. Off shows the engine's own result."));
+
+	// Corrects View.ScreenToViewSpace for the off-axis views of one family. See GetScreenToViewSpaceOffset.
+	//
+	// The renderer fills a view's constants and creates its uniform buffer during visibility, with no
+	// hook in between, so this replaces the buffer at the first hook after it, before the base pass.
+	// Everything that reads the constant (the AO passes) runs later and binds the new buffer.
+	//
+	// Created per family and never registered with the engine, so it sees no views but the family's.
+	class FOffAxisScreenSpaceViewExtension : public ISceneViewExtension
+	{
+	public:
+		virtual void PreRenderView_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView) override
+		{
+			// Before visibility: the constants don't exist yet, so only remember the view.
+			Views_RenderThread.Add(static_cast<FViewInfo*>(&InView));
+		}
+
+		virtual void PreRenderBasePass_RenderThread(FRDGBuilder& GraphBuilder, bool bDepthBufferIsPopulated) override
+		{
+			for (FViewInfo* View : Views_RenderThread)
+			{
+				// The unjittered projection: the engine ignores the subpixel jitter here for every view.
+				const FVector2f Offset = GetScreenToViewSpaceOffset(View->ViewMatrices.GetProjectionNoAAMatrix());
+				if (Offset.IsZero() || !View->IsPerspectiveProjection() || !View->CachedViewUniformShaderParameters)
+				{
+					continue;
+				}
+				FVector4f& ScreenToViewSpace = View->CachedViewUniformShaderParameters->ScreenToViewSpace;
+				ScreenToViewSpace.Z += Offset.X;
+				ScreenToViewSpace.W += Offset.Y;
+
+				// Passes already added to the graph point at the old buffer without owning it.
+				GraphBuilder.AllocObject<TUniformBufferRef<FViewUniformShaderParameters>>(View->ViewUniformBuffer);
+				View->ViewUniformBuffer = TUniformBufferRef<FViewUniformShaderParameters>::CreateUniformBufferImmediate(
+					*View->CachedViewUniformShaderParameters, UniformBuffer_SingleFrame);
+			}
+			Views_RenderThread.Reset();
+		}
+
+	private:
+		// Render thread only.
+		TArray<FViewInfo*> Views_RenderThread;
+	};
+
 	// Mirrors (and multi-view-generalizes) SetupViewFamilyForSceneCapture. Owner-level fields come
 	// from PrimaryComponent; per-view fields come from FViewSetup.
 	TArray<FSceneView*> SetupMultiViewFamily(
@@ -442,6 +490,12 @@ bool AddTilesRenderer(
 		}
 	}
 
+	if (CVarCorrectOffAxisScreenSpace.GetValueOnGameThread()
+		&& Views.ContainsByPredicate([](const FViewSetup& Setup) { return !GetScreenToViewSpaceOffset(Setup.ProjectionMatrix).IsZero(); }))
+	{
+		ViewFamily.ViewExtensions.Add(MakeShared<FOffAxisScreenSpaceViewExtension, ESPMode::ThreadSafe>());
+	}
+
 	TArray<FSceneView*> FamilyViews = SetupMultiViewFamily(ViewFamily, PrimaryComponent, bCaptureSceneColor, Views);
 	AddStreamingViews(Views, PrimaryComponent);
 
@@ -805,6 +859,14 @@ void SetLumenSceneOwner(FSceneViewStateInterface* ViewState, FSceneViewStateInte
 		FSceneViewState* State = static_cast<FSceneViewState*>(ViewState);
 		State->ShareOriginUniqueID = Owner ? static_cast<FSceneViewState*>(Owner)->UniqueID : State->UniqueID;
 	});
+}
+
+FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix)
+{
+	// clip.x = x * M00 + z * M20 and clip.w = z, so x / z = (clip.x / clip.w - M20) / M00.
+	return FVector2f(
+		static_cast<float>(-ProjectionMatrix.M[2][0] / ProjectionMatrix.M[0][0]),
+		static_cast<float>(-ProjectionMatrix.M[2][1] / ProjectionMatrix.M[1][1]));
 }
 
 void SkipCustomDepthPass(FSceneView& View)

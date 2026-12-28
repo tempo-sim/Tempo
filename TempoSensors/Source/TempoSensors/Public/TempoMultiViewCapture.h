@@ -168,6 +168,14 @@ namespace TempoMultiViewCapture
 	// checked here. Returns false if the view has no render scene.
 	TEMPOSENSORS_API bool GetViewTranslucentBatches(const FSceneView& View, TArray<FTempoLidarMediaTranslucentBatch>& OutBatches, const FScene*& OutScene, FSceneUniformBuffer*& OutSceneUniforms);
 
+	// What the engine's screen to view space constant (View.ScreenToViewSpace) is missing for an
+	// off-axis projection: the view space position, at unit depth, of the projection's center. Zero for
+	// a symmetric projection. The engine builds that constant from the projection's scale alone, but the
+	// shaders that rebuild view space positions from it (ScreenToViewPos in Common.ush: Lumen's short
+	// range AO and GTAO/SSAO) measure them from the optical axis, so on an off-axis tile they see the
+	// whole surface leaning, by the angle between the axis and the tile's center.
+	TEMPOSENSORS_API FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix);
+
 	// Render thread, after visibility and before the base pass. Marks a view being rendered as
 	// having no custom depth primitives, so the renderer skips the view's custom depth pass and
 	// binds its cleared fallback wherever the custom depth or stencil is sampled.
