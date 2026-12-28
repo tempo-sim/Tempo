@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "TempoSensors/Camera.pb.h"
+#include "TempoMeasurements.h"
 #include "TempoMultiViewCapture.h"
 #include "TempoTiledSceneCaptureComponent.h"
 #include "TempoServer.h"
@@ -118,45 +119,6 @@ private:
 	uint8 U3 = 0;
 	uint8 U4 = 0;
 	uint32 U5 = 0;
-};
-
-// MinSequenceId on each image request is the oldest capture that may answer it (see
-// UTempoCamera::GetMinSequenceId_Locked).
-struct FColorImageRequest
-{
-	TempoSensors::ColorImageRequest Request;
-	TResponseDelegate<TempoSensors::ColorImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FLabelImageRequest
-{
-	TempoSensors::LabelImageRequest Request;
-	TResponseDelegate<TempoSensors::LabelImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FDepthImageRequest
-{
-	TempoSensors::DepthImageRequest Request;
-	TResponseDelegate<TempoSensors::DepthImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FBoundingBoxesRequest
-{
-	TempoSensors::BoundingBoxesRequest Request;
-	TResponseDelegate<TempoSensors::BoundingBoxes> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FVideoRequest
-{
-	TempoSensors::VideoRequest Request;
-	TResponseDelegate<TempoSensors::VideoFrame> ResponseContinuation;
-	// The encoder's generation when this request arrived (FTempoCameraVideoEncoder::OnRequest): an
-	// encoder failure ends only the requests whose generation is at most the failing open's.
-	uint64 EncoderGeneration = 0;
 };
 
 template <>
@@ -381,6 +343,15 @@ public:
 	// stays consistent across depth toggles.
 	void InitFinalRenderTargetAndStaging();
 
+	// Each request is answered once, by the first capture new enough for it. Game thread, or from a
+	// request's own Respond.
+	void RequestMeasurement(FColorImageRequest Request);
+	void RequestMeasurement(FLabelImageRequest Request);
+	void RequestMeasurement(FDepthImageRequest Request);
+	void RequestMeasurement(FBoundingBoxesRequest Request);
+	void RequestMeasurement(FVideoRequest Request);
+
+	// The same, answered with gRPC messages.
 	void RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation);
 	void RequestMeasurement(const TempoSensors::LabelImageRequest& Request, const TResponseDelegate<TempoSensors::LabelImage>& ResponseContinuation);
 	void RequestMeasurement(const TempoSensors::DepthImageRequest& Request, const TResponseDelegate<TempoSensors::DepthImage>& ResponseContinuation);

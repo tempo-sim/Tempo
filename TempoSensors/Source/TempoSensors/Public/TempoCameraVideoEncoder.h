@@ -2,14 +2,14 @@
 
 #pragma once
 
-#include "TempoSensors/Camera.pb.h"
+#include "TempoMeasurements.h"
 
 #include "CoreMinimal.h"
 #include "Templates/UniquePtr.h"
 
 class UTextureRenderTarget2D;
 
-// One encoded H.264 frame, with the metadata needed to fill out a TempoSensors::VideoFrame proto.
+// One encoded H.264 frame, with the metadata needed to fill out an FTempoVideoFrame.
 struct FTempoEncodedVideoPacket
 {
 	TArray<uint8> Data;
@@ -44,8 +44,8 @@ public:
 		uint32 TargetFramerate = 30;
 		uint32 BitrateKbps = 8000;
 		uint32 KeyframeInterval = 30;
-		TempoSensors::VideoCodec Codec = TempoSensors::VideoCodec::H264;
-		TempoSensors::H264Profile H264Profile = TempoSensors::H264Profile::H264_MAIN;
+		ETempoVideoCodec Codec = ETempoVideoCodec::H264;
+		ETempoH264Profile H264Profile = ETempoH264Profile::Main;
 	};
 
 	// Open or reconfigure the encoder. Cheap when NewConfig matches the currently-applied config.

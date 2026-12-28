@@ -29,15 +29,15 @@
 
 namespace
 {
-	EH264Profile ToAVH264Profile(TempoSensors::H264Profile Profile)
+	EH264Profile ToAVH264Profile(ETempoH264Profile Profile)
 	{
 		switch (Profile)
 		{
-		case TempoSensors::H264Profile::H264_BASELINE:
+		case ETempoH264Profile::Baseline:
 			return EH264Profile::Baseline;
-		case TempoSensors::H264Profile::H264_HIGH:
+		case ETempoH264Profile::High:
 			return EH264Profile::High;
-		case TempoSensors::H264Profile::H264_MAIN:
+		case ETempoH264Profile::Main:
 		default:
 			return EH264Profile::Main;
 		}
@@ -210,7 +210,7 @@ struct FTempoCameraVideoEncoder::FImpl
 			return false;
 		}
 
-		if (AppliedConfig.Codec != TempoSensors::VideoCodec::H264)
+		if (AppliedConfig.Codec != ETempoVideoCodec::H264)
 		{
 			Fail(FTempoCameraVideoEncoder::EErrorKind::UnsupportedCodec, TEXT("only the H.264 codec is supported."));
 			return false;
