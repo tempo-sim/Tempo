@@ -123,6 +123,18 @@ void UTempoSensorServiceSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 {
 	Super::Initialize(Collection);
 
+	// Before the delegates below, which search for sensors, the render thread's included.
+	SensorClasses.Reset();
+	for (TObjectIterator<UClass> ClassIt; ClassIt; ++ClassIt)
+	{
+		const UClass* Class = *ClassIt;
+		if (Class->HasAnyClassFlags(CLASS_Native) && Class->IsChildOf<UActorComponent>() && Class->ImplementsInterface(UTempoSensorInterface::StaticClass())
+			&& !Class->GetSuperClass()->ImplementsInterface(UTempoSensorInterface::StaticClass()))
+		{
+			SensorClasses.Add(Class);
+		}
+	}
+
 	FTempoServer::Get().ActivateService<SensorService>(this);
 
 	// OnWorldTickStart is fired before Tick has actually begun, while the world time is still the tick
@@ -1378,19 +1390,18 @@ void UTempoSensorServiceSubsystem::ForEachActiveSensor(const TFunction<void(ITem
 {
 	check(GetWorld());
 
-	for (TObjectIterator<UActorComponent> ComponentIt; ComponentIt; ++ComponentIt)
+	// Collected before any callback runs, since a callback may create objects.
+	TArray<UObject*> Objects;
+	for (const UClass* SensorClass : SensorClasses)
 	{
-		UActorComponent* Component = *ComponentIt;
-		if (!Component->IsActive())
+		GetObjectsOfClass(SensorClass, Objects);
+	}
+	for (UObject* Object : Objects)
+	{
+		UActorComponent* Component = CastChecked<UActorComponent>(Object);
+		if (Component->IsActive() && IsValid(Component) && Component->GetWorld() == GetWorld())
 		{
-			continue;
-		}
-		if (ITempoSensorInterface* Sensor = Cast<ITempoSensorInterface>(Component))
-		{
-			if (IsValid(Component) && Component->GetWorld() == GetWorld())
-			{
-				Callback(Sensor);
-			}
+			Callback(CastChecked<ITempoSensorInterface>(Component));
 		}
 	}
 }
