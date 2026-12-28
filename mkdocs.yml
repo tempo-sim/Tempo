@@ -151,6 +151,7 @@ nav:
       - plugins/tempo-pcg.md
       - plugins/tempo-ros.md
       - plugins/tempo-ros-bridge.md
+      - plugins/tempo-carla-bridge.md
       - plugins/traffic.md
       - plugins/engine-mods.md
   - Client APIs:

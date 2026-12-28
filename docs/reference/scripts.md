@@ -131,6 +131,12 @@ your project root works.
 
     [:octicons-arrow-right-24: The CitySample source fixes](../guides/citysample.md#what-changed-in-your-project)
 
+`PatchCarla.sh`
+
+:   In a CARLA project, exports CARLA's frame counter from its plugin, a one-line change that
+    [TempoCarlaBridge](../plugins/tempo-carla-bridge.md) needs in an editor build. Run it yourself;
+    `Setup.sh` does not. Pass `-restore` to undo it.
+
 ## Discovery helpers
 
 These print a path and exit. They're used by the other scripts, and are useful in your own
