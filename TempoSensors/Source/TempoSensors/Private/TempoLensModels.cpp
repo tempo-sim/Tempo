@@ -1234,9 +1234,18 @@ namespace
 	}
 }
 
-bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, FDistortionRenderConfig& Config)
+ETempoTileFrustumFit GetTileFrustumFit(bool bOptimize, int32 NumTiles)
 {
-	if (OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0 || Config.FOutput <= 0.0)
+	if (!bOptimize || NumTiles < 2)
+	{
+		return ETempoTileFrustumFit::Bounding;
+	}
+	return NumTiles == 2 ? ETempoTileFrustumFit::Aimed : ETempoTileFrustumFit::Skewed;
+}
+
+bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, ETempoTileFrustumFit Fit, FDistortionRenderConfig& Config)
+{
+	if (Fit == ETempoTileFrustumFit::Bounding || OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0 || Config.FOutput <= 0.0)
 	{
 		return false;
 	}
@@ -1246,18 +1255,10 @@ bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, FDis
 		return false;
 	}
 
-	constexpr double MinGain = 0.99;
 	FFrustumFitParams Best;
 	const double StartRequired = ComputeFitRequiredUpsampling(Samples, Best);
-	double BestRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ false, Best);
-	FFrustumFitParams Skewed;
-	const double SkewedRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ true, Skewed);
-	if (SkewedRequired < MinGain * BestRequired)
-	{
-		Best = Skewed;
-		BestRequired = SkewedRequired;
-	}
-	if (BestRequired > MinGain * StartRequired)
+	const double BestRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ Fit == ETempoTileFrustumFit::Skewed, Best);
+	if (BestRequired > 0.99 * StartRequired)
 	{
 		return false;
 	}

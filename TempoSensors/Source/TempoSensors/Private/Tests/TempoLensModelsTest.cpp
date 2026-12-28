@@ -702,16 +702,21 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		bool bSplitVertical;
 		// UpsamplingFactor needed relative to the unfitted frustum.
 		double MaxRatio;
-		bool bSkewed;
 	};
+	TestTrue(TEXT("One tile is not fitted"), GetTileFrustumFit(true, 1) == ETempoTileFrustumFit::Bounding);
+	TestTrue(TEXT("Two tiles are aimed"), GetTileFrustumFit(true, 2) == ETempoTileFrustumFit::Aimed);
+	TestTrue(TEXT("Four tiles are skewed"), GetTileFrustumFit(true, 4) == ETempoTileFrustumFit::Skewed);
+	TestTrue(TEXT("Two tiles can opt out"), GetTileFrustumFit(false, 2) == ETempoTileFrustumFit::Bounding);
+	TestTrue(TEXT("Four tiles can opt out"), GetTileFrustumFit(false, 4) == ETempoTileFrustumFit::Bounding);
+
 	const FCase Cases[] = {
-		{TEXT("KB 160"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.93, false},
-		{TEXT("KB 180 wide"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, false, 0.89, false},
-		{TEXT("KB 180 1920x1200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1200), 180.0, FVector2D::ZeroVector, false, 0.90, false},
-		{TEXT("KB 180"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.84, true},
-		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, true, 0.85, true},
-		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), true, 0.92, true},
-		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, true, 0.84, true},
+		{TEXT("KB 160"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.93},
+		{TEXT("KB 180 wide"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, false, 0.89},
+		{TEXT("KB 180 1920x1200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1200), 180.0, FVector2D::ZeroVector, false, 0.90},
+		{TEXT("KB 180"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.84},
+		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, true, 0.85},
+		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), true, 0.92},
+		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, true, 0.84},
 	};
 
 	// The UpsamplingFactor a tile needs, measured on output pixels the fit did not sample.
@@ -765,7 +770,12 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 			FDistortionRenderConfig Config = Model->ComputeRenderConfig(Size, FOutput, FVector2D::ZeroVector);
 			UnfittedRequired = FMath::Max(UnfittedRequired, RequiredUpsampling(*Model, Config, Size));
 			const FString Name = Case.Name;
-			TestTrue(*(Name + TEXT(" is fitted")), FitTileFrustum(*Model, Size, Config));
+			const FDistortionRenderConfig Unfitted = Config;
+			TestFalse(*(Name + TEXT(" can be left alone")), FitTileFrustum(*Model, Size, GetTileFrustumFit(false, Layouts.Num()), Config));
+			TestTrue(*(Name + TEXT(" is left alone")), Config.RenderRotation == Unfitted.RenderRotation && Config.Skew == 0.0
+				&& Config.TanLeft == Unfitted.TanLeft && Config.TanRight == Unfitted.TanRight
+				&& Config.TanTop == Unfitted.TanTop && Config.TanBottom == Unfitted.TanBottom);
+			TestTrue(*(Name + TEXT(" is fitted")), FitTileFrustum(*Model, Size, GetTileFrustumFit(true, Layouts.Num()), Config));
 			FittedRequired = FMath::Max(FittedRequired, RequiredUpsampling(*Model, Config, Size));
 			Skews.Add(Config.Skew);
 
@@ -797,7 +807,7 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		}
 		AddInfo(FString::Printf(TEXT("%s needs UpsamplingFactor %.3f unfitted, %.3f fitted"), Case.Name, UnfittedRequired, FittedRequired));
 		TestTrue(*FString::Printf(TEXT("%s needs less upsampling (%.3f of %.3f)"), Case.Name, FittedRequired, UnfittedRequired), FittedRequired < Case.MaxRatio * UnfittedRequired);
-		if (!Case.bSkewed)
+		if (Layouts.Num() == 2)
 		{
 			for (const double Skew : Skews)
 			{

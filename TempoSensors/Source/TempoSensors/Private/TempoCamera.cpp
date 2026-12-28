@@ -833,6 +833,7 @@ bool UTempoCamera::HasDetectedParameterChange() const
 		|| LensParameters != LensParameters_Internal
 		|| FeatherPixels != FeatherPixels_Internal
 		|| UpsamplingFactor != UpsamplingFactor_Internal
+		|| bOptimizeTileFrustums != bOptimizeTileFrustums_Internal
 		|| bAutoTextureFilterType != bAutoTextureFilterType_Internal
 		|| TextureFilterType != TextureFilterType_Internal;
 }
@@ -932,6 +933,7 @@ void UTempoCamera::UpdateInternalMirrors()
 	SizeXY_Internal = SizeXY;
 	FeatherPixels_Internal = FeatherPixels;
 	UpsamplingFactor_Internal = UpsamplingFactor;
+	bOptimizeTileFrustums_Internal = bOptimizeTileFrustums;
 	bAutoTextureFilterType_Internal = bAutoTextureFilterType;
 	TextureFilterType_Internal = TextureFilterType;
 }
@@ -2545,7 +2547,7 @@ void UTempoCamera::DeactivateTile(FTempoCameraTile& Tile)
 	Tile.bCameraCut = false;
 }
 
-void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
+void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile, ETempoTileFrustumFit FrustumFit)
 {
 	if (Tile.TileOutputSizeXY.X <= 0 || Tile.TileOutputSizeXY.Y <= 0)
 	{
@@ -2566,11 +2568,7 @@ void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
 	const FVector2D PrincipalPoint = LensParameters.IsSingleCapture() ? LensParameters.GetClampedPrincipalPoint() : FVector2D::ZeroVector;
 
 	FDistortionRenderConfig Config = Model->ComputeRenderConfig(Tile.TileOutputSizeXY, Tile.OutputFocalLength, PrincipalPoint);
-	// Single-capture lenses are left alone: their frustum is already upright, centered and tight.
-	if (LensParameters.IsFisheye())
-	{
-		FitTileFrustum(*Model, Tile.TileOutputSizeXY, Config);
-	}
+	FitTileFrustum(*Model, Tile.TileOutputSizeXY, FrustumFit, Config);
 
 	Tile.FOVAngle = Config.RenderFOVAngle;
 	Tile.SizeXY = Config.RenderSizeXY;
@@ -3111,7 +3109,7 @@ void UTempoCamera::EnqueueExposureMeter()
 		SharedExposureBias, World->GetTimeSeconds(), Settings);
 }
 
-void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, bool bActivate)
+void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, ETempoTileFrustumFit FrustumFit, bool bActivate)
 {
 	if (!bActivate)
 	{
@@ -3136,7 +3134,7 @@ void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, doubl
 
 	AllocateTileViewState(Tile);
 	SetTileDepthEnabled(Tile, bDepthEnabled);
-	InitTileDistortionMap(Tile);
+	InitTileDistortionMap(Tile, FrustumFit);
 	ApplyTilePostProcess(Tile);
 
 	// First frame with fresh view state must force a camera cut so TAA doesn't sample uninitialized
@@ -3156,7 +3154,7 @@ void UTempoCamera::SyncTiles()
 
 	auto Deactivate = [this](FTempoCameraTile& Tile)
 	{
-		ConfigureTile(Tile, 0, 0, 0, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, 0.0, 0.0, /*bActivate=*/ false);
+		ConfigureTile(Tile, 0, 0, 0, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, 0.0, 0.0, ETempoTileFrustumFit::Bounding, /*bActivate=*/ false);
 	};
 
 	// Build a "no-rotation" model used purely for full-image geometry queries (FOutput,
@@ -3169,7 +3167,7 @@ void UTempoCamera::SyncTiles()
 	{
 		// Single capture: use TL, deactivate others. No seams, no feather. Radial models are
 		// symmetric around the optical axis — no re-aim shift.
-		ConfigureTile(TL, 0.0, 0.0, FOutput, SizeXY, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, SizeXY, 0.0, 0.0, /*bActivate=*/ true);
+		ConfigureTile(TL, 0.0, 0.0, FOutput, SizeXY, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, SizeXY, 0.0, 0.0, ETempoTileFrustumFit::Bounding, /*bActivate=*/ true);
 		Deactivate(TR);
 		Deactivate(BL);
 		Deactivate(BR);
@@ -3187,6 +3185,7 @@ void UTempoCamera::SyncTiles()
 			LensParameters.GetClampedPrincipalPoint(), FeatherPixels, bSplitHorizontal, bSplitVertical, AtlasSize);
 		UE_LOG(LogTempoSensors, Verbose, TEXT("Tile layout owner: %s camera: %s tiles: %d atlas: %dx%d"),
 			*GetOwnerName(), *GetSensorName(), Layouts.Num(), AtlasSize.X, AtlasSize.Y);
+		const ETempoTileFrustumFit FrustumFit = GetTileFrustumFit(bOptimizeTileFrustums, Layouts.Num());
 		for (int32 I = 0; I < UE_ARRAY_COUNT(Tiles); ++I)
 		{
 			if (!Layouts.IsValidIndex(I))
@@ -3196,7 +3195,7 @@ void UTempoCamera::SyncTiles()
 			}
 			const FFisheyeTileLayout& Layout = Layouts[I];
 			ConfigureTile(Tiles[I], Layout.Aim.YawDeg, Layout.Aim.PitchDeg, FOutput, Layout.CoveredSizeXY, Layout.AtlasOffset, Layout.CoveredOffset,
-				Layout.OwnedOffset, Layout.OwnedSize, Layout.Aim.AxisShiftXRd, Layout.Aim.AxisShiftYRd, /*bActivate=*/ true);
+				Layout.OwnedOffset, Layout.OwnedSize, Layout.Aim.AxisShiftXRd, Layout.Aim.AxisShiftYRd, FrustumFit, /*bActivate=*/ true);
 		}
 	}
 

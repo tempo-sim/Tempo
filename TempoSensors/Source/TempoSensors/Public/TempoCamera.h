@@ -26,6 +26,7 @@ class FTempoCustomDepthSkipViewExtension;
 class FTempoCameraExposureMeter;
 struct FLensModel;
 struct FDistortionRenderConfig;
+enum class ETempoTileFrustumFit : uint8;
 
 // Texture filter applied by the distortion post-process material when sampling the perspective
 // render target. Maps directly to the "FilterType" scalar parameter (Nearest=0, Bilinear=1,
@@ -493,7 +494,7 @@ protected:
 	// Returns SharedFinalTextureTarget so OnRenderCompleted reads from the merged output.
 	virtual UTextureRenderTarget2D* GetReadbackTextureTarget() const override { return SharedFinalTextureTarget; }
 
-	void ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, bool bActivate);
+	void ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, ETempoTileFrustumFit FrustumFit, bool bActivate);
 
 	// Recompute OutputResolveMap and OutputResolveWeight from the current tile layout. Must run
 	// after SyncTiles whenever tile geometry changes. Cheap with FeatherPixels=0 (writes the
@@ -501,7 +502,7 @@ protected:
 	void RebuildResolveMaps();
 	void ApplyTilePostProcess(FTempoCameraTile& Tile);
 	void SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEnabled);
-	void InitTileDistortionMap(FTempoCameraTile& Tile);
+	void InitTileDistortionMap(FTempoCameraTile& Tile, ETempoTileFrustumFit FrustumFit);
 	// Log how densely the tile's perspective render samples its output, relative to UpsamplingFactor 1:
 	// the factor the tile needs at its 99th-percentile and most demanding pixels, at the image's optical
 	// center and at its least demanding pixel, and its worst-case oversampling. Diagnostic only; does
@@ -564,6 +565,18 @@ protected:
 	// and aux RT memory grow by K². K=1 disables (byte-identical to no-upsampling behavior).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo", meta=(UIMin=1.0, UIMax=4.0, ClampMin=1.0, ClampMax=4.0))
 	float UpsamplingFactor = 1.0f;
+
+	// Shapes the frustum of each tile of a multi-tile (fisheye) camera to what the tile shows, so the
+	// most sparsely sampled part of the image is as sharp at a smaller UpsamplingFactor (which this
+	// does not change). Two tiles are turned and rolled; four are also skewed, so that the sides of
+	// their frustums lean. No effect on single-tile cameras.
+	// Disable it if shadows, lighting or ambient occlusion are missing or wrong in a four-tile camera,
+	// or change across its seams: some engine effects assume a frustum with upright sides, among them
+	// cascaded and capsule shadows, software Lumen tracing and distance field shadows and AO. Also
+	// disable it to compare with images captured before this setting existed. Disabled, each tile
+	// gets a plain upright frustum around its content, which may need a larger UpsamplingFactor.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
+	bool bOptimizeTileFrustums = true;
 
 	// Rescales the object-motion part of each tile's motion vectors to span the interval since the
 	// tile last rendered. The engine advances object motion vectors once per scene tick, so a camera
@@ -728,6 +741,7 @@ protected:
 	FIntPoint SizeXY_Internal = FIntPoint(-1, -1);
 	int32 FeatherPixels_Internal = -1;
 	float UpsamplingFactor_Internal = -1.0f;
+	bool bOptimizeTileFrustums_Internal = true;
 	bool bAutoTextureFilterType_Internal = true;
 	ETempoTextureFilterType TextureFilterType_Internal = ETempoTextureFilterType::Bilinear;
 
