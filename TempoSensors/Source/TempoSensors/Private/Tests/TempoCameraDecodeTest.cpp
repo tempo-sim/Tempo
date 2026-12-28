@@ -130,7 +130,7 @@ namespace
 		Out.SetNumUninitialized(Image.Num());
 		for (int32 Index = 0; Index < Image.Num(); ++Index)
 		{
-			Out[Index] = QuantityConverter<CM2M>::Convert(DecodeDepth(Image[Index].DepthLane()));
+			Out[Index] = static_cast<float>(0.01 * DecodeDepth(Image[Index].DepthLane()));
 		}
 		return Out;
 	}
@@ -154,27 +154,42 @@ namespace
 		return Boxes;
 	}
 
+	// What is kept of an image: it is destroyed once its requests have been answered.
+	struct FImageCopy
+	{
+		FImageCopy(const FTempoImage& Image)
+			: Width(Image.Width), Height(Image.Height), Data(Image.GetData(), static_cast<int32>(Image.GetNumBytes())), Source(&Image) {}
+
+		int32 Width;
+		int32 Height;
+		TArray<uint8> Data;
+		// Only to tell one image from another.
+		const FTempoImage* Source;
+	};
+
 	// Collected responses from one RespondToRequests call.
 	struct FDecodeResults
 	{
-		TOptional<TempoSensors::ColorImage> Color;
-		TOptional<TempoSensors::LabelImage> Label;
-		TOptional<TempoSensors::DepthImage> Depth;
-		TOptional<TempoSensors::BoundingBoxes> Boxes;
+		TOptional<FImageCopy> Color;
+		TOptional<FImageCopy> Label;
+		TOptional<FImageCopy> Depth;
+		TOptional<FTempoBoundingBoxes> Boxes;
 		int32 NumResponses = 0;
 	};
 
-	template <typename RequestType, typename ResponseType>
-	void AddRequest(TArray<RequestType>& Requests, TOptional<ResponseType>& Slot, int32& NumResponses)
+	template <typename RequestType, typename ResultType>
+	RequestType& AddRequest(TArray<RequestType>& Requests, TOptional<ResultType>& Slot, int32& NumResponses)
 	{
-		RequestType Request;
-		Request.ResponseContinuation = TResponseDelegate<ResponseType>::CreateLambda(
-			[&Slot, &NumResponses](const ResponseType& Response, grpc::Status)
+		RequestType& Request = Requests.AddDefaulted_GetRef();
+		Request.Respond = [&Slot, &NumResponses](const typename RequestType::FMeasurement& Response, const FTempoMeasurementStatus& Status)
+		{
+			if (Status.IsOk())
 			{
-				Slot = Response;
-				++NumResponses;
-			});
-		Requests.Add(MoveTemp(Request));
+				Slot.Emplace(Response);
+			}
+			++NumResponses;
+		};
+		return Request;
 	}
 
 	// Scoped override of the private, config-backed color encoding, so both swizzle branches get
@@ -277,29 +292,29 @@ bool FTempoCameraDecodeImagesTest::RunTest(const FString& Parameters)
 
 			// Color
 			const TArray<uint8> ExpectedColor = ReferenceColor(Read.Image, ActualEncoding);
-			const std::string& ActualColor = Results.Color->data();
+			const TArray<uint8>& ActualColor = Results.Color->Data;
 			if (!TestEqual(*FString::Printf(TEXT("%s: color byte count"), *What),
-				static_cast<int32>(ActualColor.size()), ExpectedColor.Num()))
+				ActualColor.Num(), ExpectedColor.Num()))
 			{
 				return false;
 			}
-			if (FMemory::Memcmp(ActualColor.data(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
+			if (FMemory::Memcmp(ActualColor.GetData(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
 			{
 				AddError(FString::Printf(TEXT("%s: color bytes differ from reference"), *What));
 				return false;
 			}
-			TestEqual(*FString::Printf(TEXT("%s: color width"), *What), static_cast<int32>(Results.Color->width_px()), Size.X);
-			TestEqual(*FString::Printf(TEXT("%s: color height"), *What), static_cast<int32>(Results.Color->height_px()), Size.Y);
+			TestEqual(*FString::Printf(TEXT("%s: color width"), *What), Results.Color->Width, Size.X);
+			TestEqual(*FString::Printf(TEXT("%s: color height"), *What), Results.Color->Height, Size.Y);
 
 			// Label
 			const TArray<uint8> ExpectedLabel = ReferenceLabel(Read.Image);
-			const std::string& ActualLabel = Results.Label->data();
+			const TArray<uint8>& ActualLabel = Results.Label->Data;
 			if (!TestEqual(*FString::Printf(TEXT("%s: label byte count"), *What),
-				static_cast<int32>(ActualLabel.size()), ExpectedLabel.Num()))
+				ActualLabel.Num(), ExpectedLabel.Num()))
 			{
 				return false;
 			}
-			if (FMemory::Memcmp(ActualLabel.data(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
+			if (FMemory::Memcmp(ActualLabel.GetData(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
 			{
 				AddError(FString::Printf(TEXT("%s: label bytes differ from reference"), *What));
 				return false;
@@ -307,13 +322,13 @@ bool FTempoCameraDecodeImagesTest::RunTest(const FString& Parameters)
 
 			// Depth
 			const TArray<float> ExpectedDepth = ReferenceDepth(Read.Image, TestMinDepth, TestMaxDepth);
-			const std::string& ActualDepthBlob = Results.Depth->depths_m();
+			const TArray<uint8>& ActualDepthBlob = Results.Depth->Data;
 			if (!TestEqual(*FString::Printf(TEXT("%s: depth byte count"), *What),
-				static_cast<int32>(ActualDepthBlob.size()), ExpectedDepth.Num() * static_cast<int32>(sizeof(float))))
+				ActualDepthBlob.Num(), ExpectedDepth.Num() * static_cast<int32>(sizeof(float))))
 			{
 				return false;
 			}
-			const float* ActualDepth = reinterpret_cast<const float*>(ActualDepthBlob.data());
+			const float* ActualDepth = reinterpret_cast<const float*>(ActualDepthBlob.GetData());
 			for (int32 Index = 0; Index < ExpectedDepth.Num(); ++Index)
 			{
 				if (FMath::Abs(ActualDepth[Index] - ExpectedDepth[Index]) > DepthTolM)
@@ -385,25 +400,25 @@ bool FTempoCameraDecodeBoundingBoxesTest::RunTest(const FString& Parameters)
 
 	const TMap<int32, FBox2D> Expected = ReferenceBoundingBoxes(Read.Image, W, H);
 	if (!TestEqual(TEXT("bounding box count matches reference"),
-		Results.Boxes->bounding_boxes_size(), Expected.Num()))
+		Results.Boxes->Boxes.Num(), Expected.Num()))
 	{
 		return false;
 	}
 
-	for (const TempoSensors::BoundingBox2D& Actual : Results.Boxes->bounding_boxes())
+	for (const FTempoBoundingBox2D& Actual : Results.Boxes->Boxes)
 	{
-		const FBox2D* ExpectedBox = Expected.Find(static_cast<int32>(Actual.instance_id()));
+		const FBox2D* ExpectedBox = Expected.Find(Actual.InstanceId);
 		if (!ExpectedBox)
 		{
-			AddError(FString::Printf(TEXT("decode reported instance %u that the reference did not find"),
-				Actual.instance_id()));
+			AddError(FString::Printf(TEXT("decode reported instance %d that the reference did not find"),
+				Actual.InstanceId));
 			return false;
 		}
-		const FString What = FString::Printf(TEXT("instance %u"), Actual.instance_id());
-		TestEqual(*(What + TEXT(" min x")), static_cast<int32>(Actual.min_x_px()), FMath::RoundToInt32(ExpectedBox->Min.X));
-		TestEqual(*(What + TEXT(" min y")), static_cast<int32>(Actual.min_y_px()), FMath::RoundToInt32(ExpectedBox->Min.Y));
-		TestEqual(*(What + TEXT(" max x")), static_cast<int32>(Actual.max_x_px()), FMath::RoundToInt32(ExpectedBox->Max.X));
-		TestEqual(*(What + TEXT(" max y")), static_cast<int32>(Actual.max_y_px()), FMath::RoundToInt32(ExpectedBox->Max.Y));
+		const FString What = FString::Printf(TEXT("instance %d"), Actual.InstanceId);
+		TestEqual(*(What + TEXT(" min x")), Actual.MinX, FMath::RoundToInt32(ExpectedBox->Min.X));
+		TestEqual(*(What + TEXT(" min y")), Actual.MinY, FMath::RoundToInt32(ExpectedBox->Min.Y));
+		TestEqual(*(What + TEXT(" max x")), Actual.MaxX, FMath::RoundToInt32(ExpectedBox->Max.X));
+		TestEqual(*(What + TEXT(" max y")), Actual.MaxY, FMath::RoundToInt32(ExpectedBox->Max.Y));
 	}
 
 	// Spell out the two cases the reference could get wrong in the same way the decode might, so a
@@ -472,15 +487,15 @@ bool FTempoCameraDecodeNonInstancedBoxesTest::RunTest(const FString& Parameters)
 		{
 			return false;
 		}
-		TSet<uint32> Reported;
-		for (const TempoSensors::BoundingBox2D& Box : Results.Boxes->bounding_boxes())
+		TSet<int32> Reported;
+		for (const FTempoBoundingBox2D& Box : Results.Boxes->Boxes)
 		{
-			Reported.Add(Box.instance_id());
-			if (Box.instance_id() == 9)
+			Reported.Add(Box.InstanceId);
+			if (Box.InstanceId == 9)
 			{
-				TestEqual(*(What + TEXT(": thing inside stuff keeps its own box (min y)")), static_cast<int32>(Box.min_y_px()), 10);
-				TestEqual(*(What + TEXT(": thing inside stuff keeps its own box (max y)")), static_cast<int32>(Box.max_y_px()), Size.Y - 1);
-				TestEqual(*(What + TEXT(": thing's semantic id")), static_cast<int32>(Box.semantic_id()), 1);
+				TestEqual(*(What + TEXT(": thing inside stuff keeps its own box (min y)")), Box.MinY, 10);
+				TestEqual(*(What + TEXT(": thing inside stuff keeps its own box (max y)")), Box.MaxY, Size.Y - 1);
+				TestEqual(*(What + TEXT(": thing's semantic id")), Box.SemanticId, 1);
 			}
 		}
 		TestEqual(*(What + TEXT(": box count")), Reported.Num(), 2);
@@ -549,10 +564,10 @@ bool FTempoCameraDecodeRequestSubsetsTest::RunTest(const FString& Parameters)
 		if (bColor)
 		{
 			const TArray<uint8> ExpectedColor = ReferenceColor(Read.Image, Encoding);
-			const std::string& ActualColor = Results.Color->data();
-			TestEqual(*FString::Printf(TEXT("%s: color size"), *What), static_cast<int32>(ActualColor.size()), ExpectedColor.Num());
-			if (ActualColor.size() == static_cast<size_t>(ExpectedColor.Num())
-				&& FMemory::Memcmp(ActualColor.data(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
+			const TArray<uint8>& ActualColor = Results.Color->Data;
+			TestEqual(*FString::Printf(TEXT("%s: color size"), *What), ActualColor.Num(), ExpectedColor.Num());
+			if (ActualColor.Num() == ExpectedColor.Num()
+				&& FMemory::Memcmp(ActualColor.GetData(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
 			{
 				AddError(FString::Printf(TEXT("%s: color bytes differ"), *What));
 				return false;
@@ -561,10 +576,10 @@ bool FTempoCameraDecodeRequestSubsetsTest::RunTest(const FString& Parameters)
 		if (bLabel)
 		{
 			const TArray<uint8> ExpectedLabel = ReferenceLabel(Read.Image);
-			const std::string& ActualLabel = Results.Label->data();
-			TestEqual(*FString::Printf(TEXT("%s: label size"), *What), static_cast<int32>(ActualLabel.size()), ExpectedLabel.Num());
-			if (ActualLabel.size() == static_cast<size_t>(ExpectedLabel.Num())
-				&& FMemory::Memcmp(ActualLabel.data(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
+			const TArray<uint8>& ActualLabel = Results.Label->Data;
+			TestEqual(*FString::Printf(TEXT("%s: label size"), *What), ActualLabel.Num(), ExpectedLabel.Num());
+			if (ActualLabel.Num() == ExpectedLabel.Num()
+				&& FMemory::Memcmp(ActualLabel.GetData(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
 			{
 				AddError(FString::Printf(TEXT("%s: label bytes differ"), *What));
 				return false;
@@ -573,10 +588,10 @@ bool FTempoCameraDecodeRequestSubsetsTest::RunTest(const FString& Parameters)
 		if (bDepth)
 		{
 			const TArray<float> ExpectedDepth = ReferenceDepth(Read.Image, TestMinDepth, TestMaxDepth);
-			const std::string& Blob = Results.Depth->depths_m();
+			const TArray<uint8>& Blob = Results.Depth->Data;
 			TestEqual(*FString::Printf(TEXT("%s: depth size"), *What),
-				static_cast<int32>(Blob.size()), ExpectedDepth.Num() * static_cast<int32>(sizeof(float)));
-			const float* ActualDepth = reinterpret_cast<const float*>(Blob.data());
+				Blob.Num(), ExpectedDepth.Num() * static_cast<int32>(sizeof(float)));
+			const float* ActualDepth = reinterpret_cast<const float*>(Blob.GetData());
 			for (int32 Index = 0; Index < ExpectedDepth.Num(); ++Index)
 			{
 				if (FMath::Abs(ActualDepth[Index] - ExpectedDepth[Index]) > DepthTolM)
@@ -590,9 +605,70 @@ bool FTempoCameraDecodeRequestSubsetsTest::RunTest(const FString& Parameters)
 		{
 			const TMap<int32, FBox2D> ExpectedBoxes = ReferenceBoundingBoxes(Read.Image, Size.X, Size.Y);
 			TestEqual(*FString::Printf(TEXT("%s: box count"), *What),
-				Results.Boxes->bounding_boxes_size(), ExpectedBoxes.Num());
+				Results.Boxes->Boxes.Num(), ExpectedBoxes.Num());
 		}
 	}
+
+	return true;
+}
+
+// Requests that want their color differently are decoded separately, and those that want it alike share
+// one image. Alike is the same format from the same factory.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoCameraDecodeColorFormatsTest,
+	"Tempo.Sensors.CameraDecode.ColorFormats", TempoCameraDecodeTestFlags)
+bool FTempoCameraDecodeColorFormatsTest::RunTest(const FString& Parameters)
+{
+	struct FOtherColorImage : FTempoColorImage
+	{
+		static TUniquePtr<FTempoColorImage> Make() { return MakeUnique<FOtherColorImage>(); }
+	};
+
+	const FIntPoint Size(37, 101);
+	auto Check = [this](const auto& Read, auto&& Respond, const TCHAR* What)
+	{
+		TArray<FColorImageRequest> Requests;
+		TOptional<FImageCopy> Bgra, BgraAgain, BgraOther, Bgr, Rgb;
+		int32 NumResponses = 0;
+		AddRequest(Requests, Bgra, NumResponses).Format = ETempoColorFormat::BGRA8;
+		AddRequest(Requests, Bgr, NumResponses).Format = ETempoColorFormat::BGR8;
+		AddRequest(Requests, BgraAgain, NumResponses).Format = ETempoColorFormat::BGRA8;
+		AddRequest(Requests, Rgb, NumResponses).Format = ETempoColorFormat::RGB8;
+		FColorImageRequest& Other = AddRequest(Requests, BgraOther, NumResponses);
+		Other.Format = ETempoColorFormat::BGRA8;
+		Other.MakeMeasurement = &FOtherColorImage::Make;
+		Respond(Requests);
+
+		if (!TestEqual(FString::Printf(TEXT("%s: every request is answered"), What), NumResponses, 5))
+		{
+			return;
+		}
+		TArray<uint8> ExpectedBgra;
+		for (const auto& Pixel : Read.Image)
+		{
+			ExpectedBgra.Append({ Pixel.B(), Pixel.G(), Pixel.R(), 255 });
+		}
+		TestTrue(FString::Printf(TEXT("%s: BGRA8"), What), Bgra->Data == ExpectedBgra);
+		TestTrue(FString::Printf(TEXT("%s: BGR8"), What), Bgr->Data == ReferenceColor(Read.Image, EColorImageEncoding::BGR8));
+		TestTrue(FString::Printf(TEXT("%s: RGB8"), What), Rgb->Data == ReferenceColor(Read.Image, EColorImageEncoding::RGB8));
+		TestTrue(FString::Printf(TEXT("%s: requests alike share an image"), What), Bgra->Source == BgraAgain->Source);
+		TestTrue(FString::Printf(TEXT("%s: another factory's image is its own"), What), Bgra->Source != BgraOther->Source);
+		TestTrue(FString::Printf(TEXT("%s: and holds the same pixels"), What), BgraOther->Data == ExpectedBgra);
+	};
+
+	TTextureRead<FCameraPixelWithDepth> WithDepth(Size, 1, 0.0, TEXT("Owner"), TEXT("Sensor"), FTransform::Identity,
+		TestMinDepth, TestMaxDepth, {});
+	FillPattern(WithDepth.Image, Size.X, Size.Y, TFunctionRef<uint8(int32, int32)>(NoLabels));
+	Check(WithDepth, [&WithDepth](const TArray<FColorImageRequest>& Requests)
+	{
+		WithDepth.RespondToRequests(Requests, TArray<FLabelImageRequest>(), TArray<FDepthImageRequest>(), TArray<FBoundingBoxesRequest>(), 0.0f);
+	}, TEXT("with depth"));
+
+	TTextureRead<FCameraPixelNoDepth> NoDepth(Size, 1, 0.0, TEXT("Owner"), TEXT("Sensor"), FTransform::Identity, {});
+	FillPattern(NoDepth.Image, Size.X, Size.Y, TFunctionRef<uint8(int32, int32)>(NoLabels));
+	Check(NoDepth, [&NoDepth](const TArray<FColorImageRequest>& Requests)
+	{
+		NoDepth.RespondToRequests(Requests, TArray<FLabelImageRequest>(), TArray<FBoundingBoxesRequest>(), 0.0f);
+	}, TEXT("no depth"));
 
 	return true;
 }
@@ -633,26 +709,26 @@ bool FTempoCameraDecodeNoDepthTest::RunTest(const FString& Parameters)
 		}
 
 		const TArray<uint8> ExpectedColor = ReferenceColor(Read.Image, Encoding);
-		const std::string& ActualColor = Results.Color->data();
+		const TArray<uint8>& ActualColor = Results.Color->Data;
 		if (!TestEqual(*FString::Printf(TEXT("%s: color size"), *What),
-			static_cast<int32>(ActualColor.size()), ExpectedColor.Num()))
+			ActualColor.Num(), ExpectedColor.Num()))
 		{
 			return false;
 		}
-		if (FMemory::Memcmp(ActualColor.data(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
+		if (FMemory::Memcmp(ActualColor.GetData(), ExpectedColor.GetData(), ExpectedColor.Num()) != 0)
 		{
 			AddError(FString::Printf(TEXT("%s: color bytes differ from reference"), *What));
 			return false;
 		}
 
 		const TArray<uint8> ExpectedLabel = ReferenceLabel(Read.Image);
-		const std::string& ActualLabel = Results.Label->data();
+		const TArray<uint8>& ActualLabel = Results.Label->Data;
 		if (!TestEqual(*FString::Printf(TEXT("%s: label size"), *What),
-			static_cast<int32>(ActualLabel.size()), ExpectedLabel.Num()))
+			ActualLabel.Num(), ExpectedLabel.Num()))
 		{
 			return false;
 		}
-		if (FMemory::Memcmp(ActualLabel.data(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
+		if (FMemory::Memcmp(ActualLabel.GetData(), ExpectedLabel.GetData(), ExpectedLabel.Num()) != 0)
 		{
 			AddError(FString::Printf(TEXT("%s: label bytes differ from reference"), *What));
 			return false;
@@ -660,7 +736,7 @@ bool FTempoCameraDecodeNoDepthTest::RunTest(const FString& Parameters)
 
 		const TMap<int32, FBox2D> ExpectedBoxes = ReferenceBoundingBoxes(Read.Image, Size.X, Size.Y);
 		TestEqual(*FString::Printf(TEXT("%s: box count"), *What),
-			Results.Boxes->bounding_boxes_size(), ExpectedBoxes.Num());
+			Results.Boxes->Boxes.Num(), ExpectedBoxes.Num());
 	}
 
 	return true;

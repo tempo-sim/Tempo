@@ -4,7 +4,8 @@ TempoSensors simulates synthetic robotics sensors — RGB cameras (with depth, s
 instance labels and 2D bounding boxes) and rotating lidars — by repurposing Unreal's renderer.
 
 Sensors are `USceneComponent` types you drop on any actor. Clients stream data over Tempo's gRPC
-API at whatever rate you configure.
+API at whatever rate you configure. C++ in the simulator can [take it directly](#from-c), and CARLA
+clients can through [TempoCarlaBridge](tempo-carla-bridge.md).
 
 | Component | What it does |
 | --- | --- |
@@ -375,6 +376,30 @@ perspective are not covered.
     reinterpret them in place (`np.frombuffer`) instead of materializing every element. If you are
     upgrading from v0.1.1, read [the migration guide](../migration/sensors-v0.2.0.md) — one field
     (`labels`) breaks silently.
+
+### Take measurements in C++ { #from-c }
+
+Code in the simulator can ask a sensor for measurements itself, with no client or gRPC message
+involved. `TempoMeasurements.h` has the requests and what they are answered with.
+
+```cpp
+FDepthImageRequest Request;
+Request.Respond = [](const FTempoDepthImage& Image, const FTempoMeasurementStatus& Status)
+{
+    // Usually on a worker thread. The image is only valid until this returns.
+    if (Status.IsOk())
+    {
+        const float CenterDepthMeters = Image.GetDepths()[Image.Height / 2 * Image.Width + Image.Width / 2];
+    }
+};
+Camera->RequestMeasurement(MoveTemp(Request));
+```
+
+A request is answered once, by the next capture. A sensor captures at its `RateHz` while anything is
+requested of it. To decide when instead, clear `bCaptureOnTimer` before the sensor is activated and call
+`TriggerCapture`, which captures at the end of the current frame.
+`UTempoSensorServiceSubsystem::FlushMeasurements`, called from `OnCapturesSubmitted`, then waits for the
+GPU and answers within the same frame. [TempoCarlaBridge](tempo-carla-bridge.md) is a complete example.
 
 ### Working with labels
 
