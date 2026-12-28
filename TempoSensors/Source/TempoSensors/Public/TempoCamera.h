@@ -502,6 +502,8 @@ protected:
 	void RebuildResolveMaps();
 	void ApplyTilePostProcess(FTempoCameraTile& Tile);
 	void SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEnabled);
+	// The post process material a tile renders with: per depth setting and, with depth on, per path.
+	UMaterialInterface* GetTileMaterial(bool bTileDepthEnabled) const;
 	void InitTileDistortionMap(FTempoCameraTile& Tile, ETempoTileFrustumFit FrustumFit);
 	// Log how densely the tile's perspective render samples its output, relative to UpsamplingFactor 1:
 	// the factor the tile needs at its 99th-percentile and most demanding pixels, at the image's optical
@@ -516,6 +518,8 @@ protected:
 
 	void SetDepthEnabled(bool bDepthEnabledIn);
 	void ApplyDepthEnabled();
+	// SetTileDepthEnabled for an active tile, with the rest of what its material needs.
+	void ApplyTileDepthEnabled(FTempoCameraTile& Tile);
 
 	void ValidateFOV() const;
 

@@ -16,6 +16,7 @@ UTempoSensorsSettings::UTempoSensorsSettings()
 	// LoadConfig time.
 	CameraPostProcessMaterialNoDepth = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_NoDepth.M_TempoCamera_Distort_NoDepth"));
 	CameraPostProcessMaterialWithDepth = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_WithDepth.M_TempoCamera_Distort_WithDepth"));
+	CameraPostProcessMaterialWithDepthDirect = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_WithDepth_Direct.M_TempoCamera_Distort_WithDepth_Direct"));
 	CameraStitchAuxMaterial = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoStitch_Aux.M_TempoStitch_Aux"));
 	CameraStitchColorFeatherMaterial = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoStitch_ColorFeather.M_TempoStitch_ColorFeather"));
 	CameraStitchMergeMaterialWithDepth = FSoftObjectPath(TEXT("/TempoSensors/Materials/M_TempoStitch_Merge_WithDepth.M_TempoStitch_Merge_WithDepth"));
@@ -42,6 +43,7 @@ void UTempoSensorsSettings::PostInitProperties()
 
 	SetIfNull(CameraPostProcessMaterialNoDepth, TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_NoDepth.M_TempoCamera_Distort_NoDepth"));
 	SetIfNull(CameraPostProcessMaterialWithDepth, TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_WithDepth.M_TempoCamera_Distort_WithDepth"));
+	SetIfNull(CameraPostProcessMaterialWithDepthDirect, TEXT("/TempoSensors/Materials/M_TempoCamera_Distort_WithDepth_Direct.M_TempoCamera_Distort_WithDepth_Direct"));
 	SetIfNull(CameraStitchAuxMaterial, TEXT("/TempoSensors/Materials/M_TempoStitch_Aux.M_TempoStitch_Aux"));
 	SetIfNull(CameraStitchColorFeatherMaterial, TEXT("/TempoSensors/Materials/M_TempoStitch_ColorFeather.M_TempoStitch_ColorFeather"));
 	SetIfNull(CameraStitchMergeMaterialWithDepth, TEXT("/TempoSensors/Materials/M_TempoStitch_Merge_WithDepth.M_TempoStitch_Merge_WithDepth"));

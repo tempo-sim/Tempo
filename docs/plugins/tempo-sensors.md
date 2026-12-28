@@ -45,9 +45,11 @@ API at whatever rate you configure.
   Depth and label channels — neither safely averageable — switch ownership at the centerline
   rather than blending. A shared exposure bias (a P-controller fed by the proxy capture's
   auto-exposure) keeps tile brightness consistent.
-- **Single-tile fast path.** When exactly one tile is active, depth is off, and
-  `UpsamplingFactor=1`, the camera renders straight to the final render target — no aux-unpack, no
-  proxy-tonemap pass, no merge — saving one `FSceneRenderer` and two Canvas blits per frame.
+- **Single-tile fast path.** When exactly one tile is active and `UpsamplingFactor=1`, the camera
+  renders straight to the final render target — no stitch, no aux-unpack, no proxy-tonemap pass, no
+  merge — saving one `FSceneRenderer` and the Canvas blits per frame. With depth on, the
+  `M_TempoCamera_Distort_WithDepth_Direct` material packs color, label and depth into that target
+  after tonemapping (`Tempo.Camera.FastPathWithDepth`).
 - **Runtime reconfiguration.** Lens model, FOV, resolution, beam counts, beam calibration and
   feather can all change at runtime (via Blueprint, the Editor, `set_*_property` over the API, or
   the [reflected API](../clients/reflected-api.md), where `lidar.HorizontalBeams = 1024` is checked

@@ -54,6 +54,8 @@ public:
 	// Camera
 	TObjectPtr<UMaterialInterface> GetCameraPostProcessMaterialNoDepth() const { return CameraPostProcessMaterialNoDepth.LoadSynchronous(); }
 	TObjectPtr<UMaterialInterface> GetCameraPostProcessMaterialWithDepth() const { return CameraPostProcessMaterialWithDepth.LoadSynchronous(); }
+	TObjectPtr<UMaterialInterface> GetCameraPostProcessMaterialWithDepthDirect() const { return CameraPostProcessMaterialWithDepthDirect.LoadSynchronous(); }
+	bool IsCameraPostProcessMaterialWithDepthDirectNull() const { return CameraPostProcessMaterialWithDepthDirect.IsNull(); }
 	TObjectPtr<UMaterialInterface> GetCameraStitchAuxMaterial() const { return CameraStitchAuxMaterial.LoadSynchronous(); }
 	TObjectPtr<UMaterialInterface> GetCameraStitchColorFeatherMaterial() const { return CameraStitchColorFeatherMaterial.LoadSynchronous(); }
 	TObjectPtr<UMaterialInterface> GetCameraStitchMergeMaterialWithDepth() const { return CameraStitchMergeMaterialWithDepth.LoadSynchronous(); }
@@ -126,6 +128,13 @@ private:
 	// The post process material that should be used by TempoCamera when capturing the depth image.
 	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=( AllowedClasses="/Script/Engine.BlendableInterface", Keywords="PostProcess" ))
 	TSoftObjectPtr<UMaterialInterface> CameraPostProcessMaterialWithDepth;
+
+	// The post process material that should be used by TempoCamera when capturing the depth image on the
+	// single-tile fast path. Runs after tonemapping and writes the final render target, so it must pack
+	// the color, label and depth itself, in FCameraPixelWithDepth's layout. If unset, a camera with
+	// depth on takes the multi-tile path.
+	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=( AllowedClasses="/Script/Engine.BlendableInterface", Keywords="PostProcess" ))
+	TSoftObjectPtr<UMaterialInterface> CameraPostProcessMaterialWithDepthDirect;
 
 	// The material used to resolve the per-tile distorted atlas alpha into label+depth bytes in
 	// the shared aux render target. Run as a full-screen Canvas pass over the equidistant output.
