@@ -1181,11 +1181,62 @@ namespace
 		}
 		return MinSigmaSquared > 0.0 ? 1.0 / FMath::Sqrt(MinSigmaSquared) : TNumericLimits<double>::Max();
 	}
+
+	// Steepest descent from Params over single parameters and pairs, halving the step whenever nothing
+	// improves. Every move is tried both ways and the best taken, so a mirrored tile takes the mirrored
+	// path. Leaves the best parameters in Params and returns the UpsamplingFactor they need.
+	double SearchFrustumFit(const FFrustumFitSamples& Samples, bool bAllowSkew, FFrustumFitParams& Params)
+	{
+		constexpr double MoveDirections[][4] = {
+			{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}, {0, 0, 1, 1}, {0, 0, 1, -1}, {1, 1, 0, 0}, {1, -1, 0, 0} };
+		constexpr double MinImprovement = 1e-4;
+		// The search takes a few dozen steps; this only bounds it.
+		constexpr int32 MaxSteps = 200;
+
+		double BestRequired = ComputeFitRequiredUpsampling(Samples, Params);
+		double StepRadians = FMath::DegreesToRadians(8.0);
+		for (int32 StepIndex = 0; StepIndex < MaxSteps && StepRadians > FMath::DegreesToRadians(0.2); ++StepIndex)
+		{
+			FFrustumFitParams StepBest;
+			double StepRequired = TNumericLimits<double>::Max();
+			for (const double (&Move)[4] : MoveDirections)
+			{
+				if (!bAllowSkew && Move[2] != Move[3])
+				{
+					continue;
+				}
+				for (const double Sign : {1.0, -1.0})
+				{
+					FFrustumFitParams Candidate = Params;
+					for (int32 I = 0; I < 4; ++I)
+					{
+						Candidate.Values[I] += Sign * StepRadians * Move[I];
+					}
+					const double Required = ComputeFitRequiredUpsampling(Samples, Candidate);
+					if (Required < StepRequired)
+					{
+						StepRequired = Required;
+						StepBest = Candidate;
+					}
+				}
+			}
+			if (StepRequired < BestRequired * (1.0 - MinImprovement))
+			{
+				Params = StepBest;
+				BestRequired = StepRequired;
+			}
+			else
+			{
+				StepRadians *= 0.5;
+			}
+		}
+		return BestRequired;
+	}
 }
 
-bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, ETempoTileFrustumFit Fit, FDistortionRenderConfig& Config)
+bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, FDistortionRenderConfig& Config)
 {
-	if (Fit == ETempoTileFrustumFit::Bounding || OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0 || Config.FOutput <= 0.0)
+	if (OutputSizeXY.X <= 0 || OutputSizeXY.Y <= 0 || Config.FOutput <= 0.0)
 	{
 		return false;
 	}
@@ -1195,54 +1246,18 @@ bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, ETem
 		return false;
 	}
 
-	// Steepest descent over single parameters and pairs, halving the step whenever nothing improves.
-	// Every move is tried both ways and the best taken, so a mirrored tile takes the mirrored path.
-	constexpr double MoveDirections[][4] = {
-		{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}, {0, 0, 1, 1}, {0, 0, 1, -1}, {1, 1, 0, 0}, {1, -1, 0, 0} };
-	constexpr double MinImprovement = 1e-4;
-	// The search takes a few dozen steps; this only bounds it.
-	constexpr int32 MaxSteps = 200;
-
+	constexpr double MinGain = 0.99;
 	FFrustumFitParams Best;
 	const double StartRequired = ComputeFitRequiredUpsampling(Samples, Best);
-	double BestRequired = StartRequired;
-	double StepRadians = FMath::DegreesToRadians(8.0);
-	for (int32 StepIndex = 0; StepIndex < MaxSteps && StepRadians > FMath::DegreesToRadians(0.2); ++StepIndex)
+	double BestRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ false, Best);
+	FFrustumFitParams Skewed;
+	const double SkewedRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ true, Skewed);
+	if (SkewedRequired < MinGain * BestRequired)
 	{
-		FFrustumFitParams StepBest;
-		double StepRequired = TNumericLimits<double>::Max();
-		for (const double (&Move)[4] : MoveDirections)
-		{
-			if (Fit != ETempoTileFrustumFit::Skewed && Move[2] != Move[3])
-			{
-				continue;
-			}
-			for (const double Sign : {1.0, -1.0})
-			{
-				FFrustumFitParams Params = Best;
-				for (int32 I = 0; I < 4; ++I)
-				{
-					Params.Values[I] += Sign * StepRadians * Move[I];
-				}
-				const double Required = ComputeFitRequiredUpsampling(Samples, Params);
-				if (Required < StepRequired)
-				{
-					StepRequired = Required;
-					StepBest = Params;
-				}
-			}
-		}
-		if (StepRequired < BestRequired * (1.0 - MinImprovement))
-		{
-			Best = StepBest;
-			BestRequired = StepRequired;
-		}
-		else
-		{
-			StepRadians *= 0.5;
-		}
+		Best = Skewed;
+		BestRequired = SkewedRequired;
 	}
-	if (BestRequired > 0.99 * StartRequired)
+	if (BestRequired > MinGain * StartRequired)
 	{
 		return false;
 	}

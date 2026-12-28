@@ -145,15 +145,10 @@ hot-reconfigurable:
     pixel's footprint down to `SizeXY`. Useful when distortion concentrates pixels in a small angular region
     (wide fisheye) and 1:1 sampling looks pixelated. Atlas memory grows by K².
 
-`TileFrustumFit` (default `Bounding`)
-
-:   How a multi-tile fisheye camera shapes each tile's frustum. `Aimed` and `Skewed` fit it more
-    closely to what the tile shows, so the most sparsely sampled part of the image stays as sharp at a
-    smaller `UpsamplingFactor`. They do not change `UpsamplingFactor` themselves: lower it to turn the
-    fit into savings, which gives up some of the oversampling elsewhere in the image. `Aimed` only turns and rolls each tile's camera, and is all a two-tile camera needs.
-    `Skewed` also leans the frustum's sides, which gains the most on four tiles; the engine's
-    ambient occlusion and a few effects that assume upright sides are then slightly approximate. The
-    `UpsamplingFactor` each tile needs is logged by `Log LogTempoSensors Verbose`.
+    Multi-tile fisheye cameras turn, roll and, where it helps, skew each tile's frustum to need as
+    small a factor as possible. The factor each tile needs for one render pixel per output pixel is
+    logged by `Log LogTempoSensors Verbose`. In a skewed frustum, ambient occlusion and a few engine
+    effects that assume upright sides are slightly approximate.
 
 `RateHz`
 

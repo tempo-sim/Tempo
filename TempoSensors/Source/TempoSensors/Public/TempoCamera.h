@@ -8,7 +8,6 @@
 #include "TempoMultiViewCapture.h"
 #include "TempoTiledSceneCaptureComponent.h"
 #include "TempoServer.h"
-#include "TempoLensModels.h"
 #include "TempoSensorsConstants.h"
 
 #include "CoreMinimal.h"
@@ -26,6 +25,7 @@ class FTempoMotionVectorRewarpViewExtension;
 class FTempoCustomDepthSkipViewExtension;
 class FTempoCameraExposureMeter;
 struct FLensModel;
+struct FDistortionRenderConfig;
 
 // Texture filter applied by the distortion post-process material when sampling the perspective
 // render target. Maps directly to the "FilterType" scalar parameter (Nearest=0, Bilinear=1,
@@ -565,13 +565,6 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo", meta=(UIMin=1.0, UIMax=4.0, ClampMin=1.0, ClampMax=4.0))
 	float UpsamplingFactor = 1.0f;
 
-	// How each tile of a multi-tile (fisheye) camera shapes its frustum. Aimed and Skewed cover the
-	// same image with a smaller UpsamplingFactor for the same sharpness where a tile is sampled most
-	// sparsely, so lower UpsamplingFactor to turn them into savings. At the same UpsamplingFactor they
-	// render the same number of pixels, spread more evenly.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
-	ETempoTileFrustumFit TileFrustumFit = ETempoTileFrustumFit::Bounding;
-
 	// Rescales the object-motion part of each tile's motion vectors to span the interval since the
 	// tile last rendered. The engine advances object motion vectors once per scene tick, so a camera
 	// capturing every N ticks would otherwise hand TSR and Lumen vectors N times too short for every
@@ -735,7 +728,6 @@ protected:
 	FIntPoint SizeXY_Internal = FIntPoint(-1, -1);
 	int32 FeatherPixels_Internal = -1;
 	float UpsamplingFactor_Internal = -1.0f;
-	ETempoTileFrustumFit TileFrustumFit_Internal = ETempoTileFrustumFit::Bounding;
 	bool bAutoTextureFilterType_Internal = true;
 	ETempoTextureFilterType TextureFilterType_Internal = ETempoTextureFilterType::Bilinear;
 

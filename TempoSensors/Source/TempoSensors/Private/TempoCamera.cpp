@@ -833,7 +833,6 @@ bool UTempoCamera::HasDetectedParameterChange() const
 		|| LensParameters != LensParameters_Internal
 		|| FeatherPixels != FeatherPixels_Internal
 		|| UpsamplingFactor != UpsamplingFactor_Internal
-		|| TileFrustumFit != TileFrustumFit_Internal
 		|| bAutoTextureFilterType != bAutoTextureFilterType_Internal
 		|| TextureFilterType != TextureFilterType_Internal;
 }
@@ -933,7 +932,6 @@ void UTempoCamera::UpdateInternalMirrors()
 	SizeXY_Internal = SizeXY;
 	FeatherPixels_Internal = FeatherPixels;
 	UpsamplingFactor_Internal = UpsamplingFactor;
-	TileFrustumFit_Internal = TileFrustumFit;
 	bAutoTextureFilterType_Internal = bAutoTextureFilterType;
 	TextureFilterType_Internal = TextureFilterType;
 }
@@ -2571,7 +2569,7 @@ void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
 	// Single-capture lenses are left alone: their frustum is already upright, centered and tight.
 	if (LensParameters.IsFisheye())
 	{
-		FitTileFrustum(*Model, Tile.TileOutputSizeXY, TileFrustumFit, Config);
+		FitTileFrustum(*Model, Tile.TileOutputSizeXY, Config);
 	}
 
 	Tile.FOVAngle = Config.RenderFOVAngle;

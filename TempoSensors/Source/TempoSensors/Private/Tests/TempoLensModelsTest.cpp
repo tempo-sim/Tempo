@@ -699,16 +699,19 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		FIntPoint SizeXY;
 		double FOV;
 		FVector2D PrincipalPoint;
-		// UpsamplingFactor needed relative to Bounding.
-		double MaxAimedRatio;
-		double MaxSkewedRatio;
+		bool bSplitVertical;
+		// UpsamplingFactor needed relative to the unfitted frustum.
+		double MaxRatio;
+		bool bSkewed;
 	};
 	const FCase Cases[] = {
-		{TEXT("KB 160"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, 0.93, 0.93},
-		{TEXT("KB 180"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, 0.99, 0.84},
-		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, 0.96, 0.85},
-		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), 0.96, 0.92},
-		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, 0.91, 0.84},
+		{TEXT("KB 160"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.93, false},
+		{TEXT("KB 180 wide"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, false, 0.89, false},
+		{TEXT("KB 180 1920x1200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1200), 180.0, FVector2D::ZeroVector, false, 0.90, false},
+		{TEXT("KB 180"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.84, true},
+		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, true, 0.85, true},
+		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), true, 0.92, true},
+		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, true, 0.84, true},
 	};
 
 	// The UpsamplingFactor a tile needs, measured on output pixels the fit did not sample.
@@ -749,65 +752,58 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		const double FOutput = FullModel->ComputeFOutputForFullImage(Case.SizeXY, Case.FOV);
 		FIntPoint AtlasSize;
 		const TArray<FFisheyeTileLayout> Layouts = ComputeFisheyeTileLayouts(*FullModel, FOutput, Case.SizeXY, Case.PrincipalPoint, 16,
-			/*bSplitHorizontal=*/ true, /*bSplitVertical=*/ Case.FOV > 170.0, AtlasSize);
+			/*bSplitHorizontal=*/ true, Case.bSplitVertical, AtlasSize);
 
-		double Required[3] = {0.0, 0.0, 0.0};
+		double UnfittedRequired = 0.0;
+		double FittedRequired = 0.0;
 		TArray<double> Skews;
 		for (const FFisheyeTileLayout& Layout : Layouts)
 		{
 			const FFisheyeTileAim& Aim = Layout.Aim;
 			const TUniquePtr<FLensModel> Model = CreateLensModel(Params, Aim.YawDeg, Aim.PitchDeg, Aim.AxisShiftXRd, Aim.AxisShiftYRd);
 			const FIntPoint Size = Layout.CoveredSizeXY;
-			const FDistortionRenderConfig Bounding = Model->ComputeRenderConfig(Size, FOutput, FVector2D::ZeroVector);
-			for (const ETempoTileFrustumFit Fit : {ETempoTileFrustumFit::Bounding, ETempoTileFrustumFit::Aimed, ETempoTileFrustumFit::Skewed})
+			FDistortionRenderConfig Config = Model->ComputeRenderConfig(Size, FOutput, FVector2D::ZeroVector);
+			UnfittedRequired = FMath::Max(UnfittedRequired, RequiredUpsampling(*Model, Config, Size));
+			const FString Name = Case.Name;
+			TestTrue(*(Name + TEXT(" is fitted")), FitTileFrustum(*Model, Size, Config));
+			FittedRequired = FMath::Max(FittedRequired, RequiredUpsampling(*Model, Config, Size));
+			Skews.Add(Config.Skew);
+
+			// The frustum holds every output pixel.
+			double Outside = 0.0;
+			for (int32 J = 0; J <= 100; ++J)
 			{
-				const FString Name = FString::Printf(TEXT("%s fit %d"), Case.Name, static_cast<int32>(Fit));
-				FDistortionRenderConfig Config = Bounding;
-				const bool bFitted = FitTileFrustum(*Model, Size, Fit, Config);
-				if (Fit == ETempoTileFrustumFit::Bounding)
+				for (int32 I = 0; I <= 100; ++I)
 				{
-					TestFalse(*(Name + TEXT(" is left alone")), bFitted);
-				}
-				if (Fit != ETempoTileFrustumFit::Skewed)
-				{
-					Near(*(Name + TEXT(" is upright")), Config.Skew, 0.0, 1e-9);
-				}
-				else
-				{
-					Skews.Add(Config.Skew);
-				}
-				Required[static_cast<int32>(Fit)] = FMath::Max(Required[static_cast<int32>(Fit)], RequiredUpsampling(*Model, Config, Size));
-
-				// The frustum holds every output pixel.
-				double Outside = 0.0;
-				for (int32 J = 0; J <= 100; ++J)
-				{
-					for (int32 I = 0; I <= 100; ++I)
+					const FVector2D Output = FVector2D((I / 100.0 - 0.5) * Size.X, (J / 100.0 - 0.5) * Size.Y) / FOutput;
+					FVector2D Point;
+					if (!Model->TryOutputToRender(Output.X, Output.Y, Point))
 					{
-						const FVector2D Output = FVector2D((I / 100.0 - 0.5) * Size.X, (J / 100.0 - 0.5) * Size.Y) / FOutput;
-						FVector2D Point;
-						if (!Model->TryOutputToRender(Output.X, Output.Y, Point))
-						{
-							continue;
-						}
-						const FVector AimRay(Point.X, Point.Y, 1.0);
-						TestTrue(*(Name + TEXT(" sees every pixel")), Config.RenderPointToFrustum(Point, Point));
-						Outside = FMath::Max(Outside, FMath::Max(
-							FMath::Max(Config.TanLeft - Point.X, Point.X - Config.TanRight) / (Config.TanRight - Config.TanLeft),
-							FMath::Max(Config.TanTop - Point.Y, Point.Y - Config.TanBottom) / (Config.TanBottom - Config.TanTop)));
-
-						// The camera turned in Unreal's axes sees the same ray.
-						const FVector RayUE = Config.GetRenderRotationUE().UnrotateVector(FVector(AimRay.Z, AimRay.X, -AimRay.Y));
-						Near(*(Name + TEXT(" Unreal rotation, vertical")), -RayUE.Z / RayUE.X, Point.Y, 1e-6);
-						Near(*(Name + TEXT(" Unreal rotation, horizontal")), (RayUE.Y - Config.Skew * RayUE.Z) / RayUE.X, Point.X, 1e-6);
+						continue;
 					}
+					const FVector AimRay(Point.X, Point.Y, 1.0);
+					TestTrue(*(Name + TEXT(" sees every pixel")), Config.RenderPointToFrustum(Point, Point));
+					Outside = FMath::Max(Outside, FMath::Max(
+						FMath::Max(Config.TanLeft - Point.X, Point.X - Config.TanRight) / (Config.TanRight - Config.TanLeft),
+						FMath::Max(Config.TanTop - Point.Y, Point.Y - Config.TanBottom) / (Config.TanBottom - Config.TanTop)));
+
+					// The camera turned in Unreal's axes sees the same ray.
+					const FVector RayUE = Config.GetRenderRotationUE().UnrotateVector(FVector(AimRay.Z, AimRay.X, -AimRay.Y));
+					Near(*(Name + TEXT(" Unreal rotation, vertical")), -RayUE.Z / RayUE.X, Point.Y, 1e-6);
+					Near(*(Name + TEXT(" Unreal rotation, horizontal")), (RayUE.Y - Config.Skew * RayUE.Z) / RayUE.X, Point.X, 1e-6);
 				}
-				TestTrue(*FString::Printf(TEXT("%s holds the tile (%f outside)"), *Name, Outside), Outside < 1e-3 || Fit == ETempoTileFrustumFit::Bounding);
+			}
+			TestTrue(*FString::Printf(TEXT("%s holds the tile (%f outside)"), *Name, Outside), Outside < 1e-3);
+		}
+		AddInfo(FString::Printf(TEXT("%s needs UpsamplingFactor %.3f unfitted, %.3f fitted"), Case.Name, UnfittedRequired, FittedRequired));
+		TestTrue(*FString::Printf(TEXT("%s needs less upsampling (%.3f of %.3f)"), Case.Name, FittedRequired, UnfittedRequired), FittedRequired < Case.MaxRatio * UnfittedRequired);
+		if (!Case.bSkewed)
+		{
+			for (const double Skew : Skews)
+			{
+				Near(*FString::Printf(TEXT("%s stays upright"), Case.Name), Skew, 0.0, 1e-9);
 			}
 		}
-		AddInfo(FString::Printf(TEXT("%s needs UpsamplingFactor %.3f bounding, %.3f aimed, %.3f skewed"), Case.Name, Required[0], Required[1], Required[2]));
-		TestTrue(*FString::Printf(TEXT("%s aimed needs less upsampling (%.3f of %.3f)"), Case.Name, Required[1], Required[0]), Required[1] < Case.MaxAimedRatio * Required[0]);
-		TestTrue(*FString::Printf(TEXT("%s skewed needs less upsampling (%.3f of %.3f)"), Case.Name, Required[2], Required[0]), Required[2] < Case.MaxSkewedRatio * Required[0]);
 		if (Case.PrincipalPoint.IsZero() && Skews.Num() == 4)
 		{
 			TestTrue(*FString::Printf(TEXT("%s is skewed"), Case.Name), FMath::Abs(Skews[0]) > 0.05);
