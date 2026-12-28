@@ -607,6 +607,23 @@ void AnswerGroups(const TArray<TMeasurementGroup<RequestType>>& Groups)
 	}
 }
 
+template <typename RequestType>
+void AddAnswers(const TArray<TMeasurementGroup<RequestType>>& Groups, TArray<TFunction<void()>>& Answers)
+{
+	for (const TMeasurementGroup<RequestType>& Group : Groups)
+	{
+		// One answer for the whole group: a gRPC measurement fills in its message as it answers its first
+		// request, so all of a measurement's requests are answered from one thread.
+		Answers.Add([&Group]
+		{
+			for (const RequestType* Request : Group.Requests)
+			{
+				Request->Respond(*Group.Measurement, FTempoMeasurementStatus());
+			}
+		});
+	}
+}
+
 // Sizes an image and fills in its header. InOutPixels is where the pixels of its kind are decoded: the
 // storage of the first image prepared. CopyDecodedPixels fills any other, and nearly always there is
 // none.
@@ -848,10 +865,13 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraRespond);
-		AnswerGroups(ColorGroups);
-		AnswerGroups(LabelGroups);
-		AnswerGroups(DepthGroups);
-		AnswerGroups(BoundingBoxGroups);
+		// Each encodes and copies a whole image, so side by side.
+		TArray<TFunction<void()>> Answers;
+		AddAnswers(ColorGroups, Answers);
+		AddAnswers(LabelGroups, Answers);
+		AddAnswers(DepthGroups, Answers);
+		AddAnswers(BoundingBoxGroups, Answers);
+		ParallelFor(TEXT("TempoCameraAnswer"), Answers.Num(), 1, [&Answers](int32 Index) { Answers[Index](); });
 	}
 }
 

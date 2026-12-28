@@ -254,7 +254,8 @@ struct TTempoMeasurementRequest
 	FFactory MakeMeasurement = &MakeDefaultMeasurement;
 
 	// Called with the measurement, or with an empty one and the reason there is none. Usually called
-	// on a worker thread. The measurement is destroyed once every request has been answered.
+	// on a worker thread, and by a camera on several at once for one capture's different measurements.
+	// The measurement is destroyed once every request has been answered.
 	TFunction<void(const MeasurementType&, const FTempoMeasurementStatus&)> Respond;
 
 	// Identifies a requester that asks again after every answer, so that it can be given every
