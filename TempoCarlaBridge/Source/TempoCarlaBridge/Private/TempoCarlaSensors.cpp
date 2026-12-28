@@ -8,9 +8,6 @@
 #include "TempoCarlaBridgeSettings.h"
 #include "TempoCarlaBridgeSubsystem.h"
 
-#include "TempoActorLabeler.h"
-#include "TempoSensorsSettings.h"
-
 #include "Engine/World.h"
 #include "Misc/App.h"
 #include "Misc/ScopeLock.h"
@@ -253,25 +250,15 @@ void ATempoCarlaSemanticSegmentationCamera::PostPhysTick(UWorld* World, ELevelTi
 		return;
 	}
 
-	if (UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(*this))
+	UTempoCarlaBridgeSubsystem* const Bridge = GetBridge(*this);
+	if (!Bridge)
 	{
-		Bridge->LabelNewActors();
+		return;
 	}
-
-	// In the other label modes the image has instance IDs, which these are the classes of.
-	TMap<uint8, uint8> ClassOfLabel;
-	if (GetDefault<UTempoSensorsSettings>()->GetLabelType() != ELabelType::Semantic)
-	{
-		if (const UTempoActorLabeler* const Labeler = World->GetSubsystem<UTempoActorLabeler>())
-		{
-			ClassOfLabel = Labeler->GetInstanceToSemanticIdMap();
-		}
-		// Never empty, which would mean the labels are classes.
-		ClassOfLabel.Add(0, 0);
-	}
+	Bridge->LabelNewActors();
 
 	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FLabelImageRequest(),
-		[this, ClassOfLabel = MoveTemp(ClassOfLabel)](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
+		[this, ClassOfLabel = Bridge->GetClassOfLabel()](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
 	{
 		TArray<FColor> Pixels;
 		TempoCarlaBridge::EncodeLabelImage(Image.GetData(), Image.Width, Image.Height, ClassOfLabel, Pixels);

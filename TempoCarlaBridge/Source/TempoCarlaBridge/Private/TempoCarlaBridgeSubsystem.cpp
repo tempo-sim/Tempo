@@ -23,6 +23,18 @@
 #include "Engine/Level.h"
 #include "Engine/World.h"
 
+namespace
+{
+	// What the label table gives everything CARLA has no class for, so that it can be told from where there
+	// is nothing at all. CARLA sends 0 for the first, and Sky for the second.
+	constexpr uint8 UnclassifiedLabel = static_cast<uint8>(carla::rpc::CityObjectLabel::Rock) + 1;
+
+	bool HasInstanceIds()
+	{
+		return GetDefault<UTempoSensorsSettings>()->GetLabelType() != ELabelType::Semantic;
+	}
+}
+
 void UTempoCarlaBridgeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
@@ -116,7 +128,6 @@ void UTempoCarlaBridgeSubsystem::UseCarlaLabels()
 	using ELabel = carla::rpc::CityObjectLabel;
 	UDataTable* const Table = NewObject<UDataTable>(GetTransientPackage(), NAME_None, RF_Transient);
 	Table->RowStruct = FSemanticLabel::StaticStruct();
-	// What has no class is 0 in both.
 	Table->AddRow(GNoLabelRowName, FSemanticLabel());
 	for (int32 Id = 1; Id <= static_cast<int32>(ELabel::Rock); ++Id)
 	{
@@ -127,6 +138,14 @@ void UTempoCarlaBridgeSubsystem::UseCarlaLabels()
 		Row.bPanopticInstanced = ATagger::IsThing(Label);
 		Row.ComponentTags.Add(Tag);
 		Table->AddRow(Tag, Row);
+	}
+	// Not with instance IDs, of which there are too few to give one to every actor.
+	if (!HasInstanceIds())
+	{
+		FSemanticLabel Row;
+		Row.Label = UnclassifiedLabel;
+		Row.ActorTypes.Add(AActor::StaticClass());
+		Table->AddRow(TEXT("Unclassified"), Row);
 	}
 	UE_LOG(LogTempoCarlaBridge, Log, TEXT("Labeling the world with CARLA's classes"));
 	// Labels everything there is.
@@ -146,6 +165,35 @@ void UTempoCarlaBridgeSubsystem::UseCarlaLabels()
 			}
 		}
 	});
+}
+
+TStaticArray<uint8, 256> UTempoCarlaBridgeSubsystem::GetClassOfLabel() const
+{
+	TStaticArray<uint8, 256> ClassOfLabel;
+	const bool bInstanceIds = HasInstanceIds();
+	for (int32 Label = 0; Label < 256; ++Label)
+	{
+		ClassOfLabel[Label] = bInstanceIds ? 0 : static_cast<uint8>(Label);
+	}
+	if (bInstanceIds)
+	{
+		if (const UTempoActorLabeler* const Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
+		{
+			for (const auto& [InstanceId, SemanticId] : Labeler->GetInstanceToSemanticIdMap())
+			{
+				ClassOfLabel[InstanceId] = SemanticId;
+			}
+		}
+	}
+	if (bUsesCarlaLabels)
+	{
+		ClassOfLabel[0] = static_cast<uint8>(carla::rpc::CityObjectLabel::Sky);
+		if (!bInstanceIds)
+		{
+			ClassOfLabel[UnclassifiedLabel] = 0;
+		}
+	}
+	return ClassOfLabel;
 }
 
 void UTempoCarlaBridgeSubsystem::LabelNewActors()

@@ -5,6 +5,7 @@
 #include "TempoSubsystems.h"
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
 
 #include "TempoCarlaBridgeSubsystem.generated.h"
 
@@ -36,6 +37,9 @@ public:
 
 	// Has Tempo label the world with CARLA's classes, from the tags CARLA gives every mesh.
 	void UseCarlaLabels();
+
+	// What a semantic segmentation camera sends for each value in Tempo's label images.
+	TStaticArray<uint8, 256> GetClassOfLabel() const;
 
 	// Labels what has spawned since the last call. CARLA tags an actor only once it has spawned, after
 	// Tempo has labeled it.
