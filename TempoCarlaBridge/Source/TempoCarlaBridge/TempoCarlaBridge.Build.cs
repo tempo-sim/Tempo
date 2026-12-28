@@ -32,6 +32,22 @@ public class TempoCarlaBridge : TempoModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				// What CARLA's headers include from the modules CARLA itself depends on only privately.
+				"AssetRegistry",
+				"Chaos",
+				"ChaosVehicles",
+				"Foliage",
+				"HTTP",
+				"ImageWriteQueue",
+				"InputCore",
+				"Json",
+				"JsonUtilities",
+				"Landscape",
+				"NavigationSystem",
+				"PhysicsCore",
+				"Slate",
+				"SlateCore",
+				"StaticMeshDescription",
 				"RenderCore",
 				"RHI",
 			}

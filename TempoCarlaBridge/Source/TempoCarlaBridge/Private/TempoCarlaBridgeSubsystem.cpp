@@ -7,6 +7,8 @@
 #include "TempoCarlaBridgeSettings.h"
 #include "TempoSensorServiceSubsystem.h"
 
+#include "TempoCarlaMacros.h"
+#include "Carla/Actor/ActorDispatcher.h"
 #include "Carla/Game/CarlaEpisode.h"
 #include "Carla/Game/CarlaGameModeBase.h"
 #include "Carla/Sensor/Sensor.h"
@@ -32,9 +34,16 @@ void UTempoCarlaBridgeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		UE_LOG(LogTempoCarlaBridge, Error, TEXT("Failed to spawn the sensor factory; not adding Tempo's sensors"));
 		return;
 	}
-	// The game mode only hands out a const episode. UCarlaStatics has a mutable one, but not until the
-	// game mode begins play.
-	const_cast<UCarlaEpisode&>(GameMode->GetCarlaEpisode()).RegisterActorFactory(*SensorFactory);
+	// What the episode's own RegisterActorFactory does, which is private to CARLA's game modes.
+	const FObjectProperty* const DispatcherProperty = FindFProperty<FObjectProperty>(UCarlaEpisode::StaticClass(), TEXT("ActorDispatcher"));
+	UActorDispatcher* const Dispatcher = DispatcherProperty
+		? Cast<UActorDispatcher>(DispatcherProperty->GetObjectPropertyValue_InContainer(&GameMode->GetCarlaEpisode())) : nullptr;
+	if (!Dispatcher)
+	{
+		UE_LOG(LogTempoCarlaBridge, Error, TEXT("CARLA's episode has no actor dispatcher; not adding Tempo's sensors"));
+		return;
+	}
+	Dispatcher->Bind(*SensorFactory);
 	UE_LOG(LogTempoCarlaBridge, Log, TEXT("Added Tempo's sensors to CARLA%s"),
 		GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors() ? TEXT(", in place of its own rgb, depth and ray_cast") : TEXT(""));
 

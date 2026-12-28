@@ -6,6 +6,7 @@
 #include "TempoCarlaBridgeSettings.h"
 #include "TempoSensorsSettings.h"
 
+#include "TempoCarlaMacros.h"
 #include "Carla/Sensor/LidarDescription.h"
 #include "Carla/Sensor/SceneCaptureSensor.h"
 #include "Carla/Sensor/UE4_Overridden/SceneCaptureComponent2D_CARLA.h"

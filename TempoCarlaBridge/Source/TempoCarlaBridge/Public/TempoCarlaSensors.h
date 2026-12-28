@@ -4,6 +4,8 @@
 
 #include "CoreMinimal.h"
 
+#include "TempoCarlaMacros.h"
+
 #include "Carla/Sensor/DepthCamera.h"
 #include "Carla/Sensor/RayCastLidar.h"
 #include "Carla/Sensor/SceneCaptureCamera.h"
