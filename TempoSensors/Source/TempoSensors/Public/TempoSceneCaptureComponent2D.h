@@ -6,6 +6,7 @@
 
 #include "CoreMinimal.h"
 #include "TempoConversion.h"
+#include "TempoMeasurements.h"
 #include "TempoSensors.h"
 #include "Async/ParallelFor.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -115,6 +116,7 @@ struct FTextureRead : public TSharedFromThis<FTextureRead>
 		}
 	}
 
+	FTempoMeasurementHeader TEMPOSENSORS_API MakeMeasurementHeader(double TransmissionTime) const;
 	void TEMPOSENSORS_API ExtractMeasurementHeader(float TransmissionTime, TempoSensors::MeasurementHeader* MeasurementHeaderOut) const;
 
 	// Whether the capture rendered lit color. Without it color requests stay pending for the next read that has it.
@@ -500,6 +502,10 @@ public:
 	// engine re-arms the release at the end of each EndFrame().
 	static void PinRayTracingSceneUsedThisFrame(FSceneInterface* Scene);
 
+	// Captures at the end of this world tick, if anything has been requested, as the capture timer would
+	// have it do. For a sensor whose owner decides when it captures (see bCaptureOnTimer).
+	void TriggerCapture();
+
 protected:
 	// Derived components must override this to return whether they have pending requests.
 	virtual bool HasPendingRequests() const PURE_VIRTUAL(UTempoSceneCaptureComponent2D::HasPendingRequests, return false; );
@@ -538,6 +544,11 @@ protected:
 	// The rate in Hz this sensor updates at.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
 	float RateHz = 10.0;
+
+	// Whether this sensor captures on its own, at RateHz. If not, it captures when TriggerCapture is
+	// called. Takes effect when the sensor is next activated.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo", AdvancedDisplay)
+	bool bCaptureOnTimer = true;
 
 	// Capture resolution.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")

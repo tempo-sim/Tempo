@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "TempoSensors/Camera.pb.h"
+#include "TempoMeasurements.h"
 #include "TempoMultiViewCapture.h"
 #include "TempoTiledSceneCaptureComponent.h"
 #include "TempoServer.h"
@@ -118,45 +119,6 @@ private:
 	uint8 U3 = 0;
 	uint8 U4 = 0;
 	uint32 U5 = 0;
-};
-
-// MinSequenceId on each image request is the oldest capture that may answer it (see
-// UTempoCamera::GetMinSequenceId_Locked).
-struct FColorImageRequest
-{
-	TempoSensors::ColorImageRequest Request;
-	TResponseDelegate<TempoSensors::ColorImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FLabelImageRequest
-{
-	TempoSensors::LabelImageRequest Request;
-	TResponseDelegate<TempoSensors::LabelImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FDepthImageRequest
-{
-	TempoSensors::DepthImageRequest Request;
-	TResponseDelegate<TempoSensors::DepthImage> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FBoundingBoxesRequest
-{
-	TempoSensors::BoundingBoxesRequest Request;
-	TResponseDelegate<TempoSensors::BoundingBoxes> ResponseContinuation;
-	int32 MinSequenceId = 0;
-};
-
-struct FVideoRequest
-{
-	TempoSensors::VideoRequest Request;
-	TResponseDelegate<TempoSensors::VideoFrame> ResponseContinuation;
-	// The encoder's generation when this request arrived (FTempoCameraVideoEncoder::OnRequest): an
-	// encoder failure ends only the requests whose generation is at most the failing open's.
-	uint64 EncoderGeneration = 0;
 };
 
 template <>
@@ -383,6 +345,16 @@ public:
 	// stays consistent across depth toggles.
 	void InitFinalRenderTargetAndStaging();
 
+	// Each request is answered once, by the first capture new enough for it, except that a video request
+	// is answered with every frame encoded since the last one, so its requester must not ask again from
+	// each answer. Game thread, or from a request's own Respond.
+	void RequestMeasurement(FColorImageRequest Request);
+	void RequestMeasurement(FLabelImageRequest Request);
+	void RequestMeasurement(FDepthImageRequest Request);
+	void RequestMeasurement(FBoundingBoxesRequest Request);
+	void RequestMeasurement(FVideoRequest Request);
+
+	// The same, answered with gRPC messages.
 	void RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation);
 	void RequestMeasurement(const TempoSensors::LabelImageRequest& Request, const TResponseDelegate<TempoSensors::LabelImage>& ResponseContinuation);
 	void RequestMeasurement(const TempoSensors::DepthImageRequest& Request, const TResponseDelegate<TempoSensors::DepthImage>& ResponseContinuation);
@@ -740,11 +712,11 @@ protected:
 	{
 		// Whether it has color and has not been encoded.
 		bool bUnencoded = false;
-		// Whether a request asked for it. Request and EncoderGeneration are that request's.
+		// Whether a request asked for it. Settings and EncoderGeneration are that request's.
 		bool bRequested = false;
 		int32 SequenceId = 0;
 		double CaptureTime = 0.0;
-		TempoSensors::VideoRequest Request;
+		FTempoVideoSettings Settings;
 		uint64 EncoderGeneration = 0;
 
 		// Records the latest of Requests, if there is one, as asking for this capture.
@@ -753,7 +725,7 @@ protected:
 			if (!Requests.IsEmpty())
 			{
 				bRequested = true;
-				Request = Requests.Last().Request;
+				Settings = Requests.Last().Settings;
 				EncoderGeneration = Requests.Last().EncoderGeneration;
 			}
 		}

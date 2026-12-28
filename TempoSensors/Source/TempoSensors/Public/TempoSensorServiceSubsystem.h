@@ -85,6 +85,16 @@ public:
 
 	void SetMaxGroupedCameraSeparation(const TempoSensors::SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
+	// Waits for every capture taken so far, reads it back and answers the requests waiting for it,
+	// before returning. For a caller that needs a frame's measurements within that frame: call it from
+	// OnCapturesSubmitted, having had the sensors capture in this tick. It holds the game thread for as
+	// long as the GPU takes to render them.
+	void FlushMeasurements();
+
+	// Broadcast at the end of a world tick, once the tick's captures have been submitted to render.
+	DECLARE_MULTICAST_DELEGATE(FOnCapturesSubmitted);
+	FOnCapturesSubmitted OnCapturesSubmitted;
+
 protected:
 	// The component classes that implement ITempoSensorInterface themselves; the sensors are the
 	// instances of these and of the classes derived from them. ForEachActiveSensor runs several times a
@@ -94,6 +104,9 @@ protected:
 	TArray<const UClass*> SensorClasses;
 
 	void OnRenderFrameCompleted() const;
+
+	// Renders the captures the sensors asked for during this tick.
+	void SubmitCaptures(UWorld* World);
 
 	// Sends every measurement whose readback has completed, waiting for the decode tasks.
 	void SendCompletedMeasurements();
