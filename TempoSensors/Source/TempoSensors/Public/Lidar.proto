@@ -102,4 +102,9 @@ message LidarScanRequest {
   // without it is answered only with a scan rendered with labels, so a client that wants labels and
   // joins while they are skipped can wait a capture or two longer for its first scan.
   bool exclude_labels = 4;
+  // When true, this client does not read `reflectivities` or `second_reflectivities`. While every pending
+  // request sets this flag and `exclude_labels`, the lidar can skip rendering materials: reflectivities are
+  // 0, and intensities come from the shape of the surface alone, without normal maps. A lidar simulating
+  // participating media still renders them, as does one in a project without a full depth pass.
+  bool exclude_reflectivities = 5;
 }

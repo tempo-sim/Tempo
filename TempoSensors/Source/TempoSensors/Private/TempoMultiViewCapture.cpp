@@ -871,6 +871,20 @@ FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix)
 		static_cast<float>(CenterY));
 }
 
+bool CanDepthPassBeComplete(const FSceneInterface* Scene)
+{
+	const FScene* RenderScene = Scene ? const_cast<FSceneInterface*>(Scene)->GetRenderScene() : nullptr;
+	return RenderScene && (RenderScene->EarlyZPassMode == DDM_AllOpaque || RenderScene->EarlyZPassMode == DDM_AllOpaqueNoVelocity);
+}
+
+void KeepMovingPrimitivesInDepthPass(FPostProcessSettings& Settings)
+{
+	// FVelocityMeshProcessor::PrimitiveHasVelocityForView leaves out primitives smaller on screen than this
+	// percentage, and both places that take primitives out of the depth pass ask it. Nothing is this large.
+	Settings.bOverride_MotionBlurPerObjectSize = true;
+	Settings.MotionBlurPerObjectSize = 1e9f;
+}
+
 void SkipCustomDepthPass(FSceneView& View)
 {
 	check(IsInRenderingThread());

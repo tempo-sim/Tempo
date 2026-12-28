@@ -224,6 +224,31 @@ many to expect per frame) carries per-return `distances`, `intensities`, `labels
 `elevations`. Azimuths and elevations are negated from Unreal's internal left-handed Z-down
 convention so client-side point-cloud math renders right-handed Z-up directly.
 
+### Skip materials for a lidar whose clients read only ranges { #range-only-lidar }
+
+A client that reads neither labels nor reflectivities can say so, and the lidar then stops rendering
+after the depth pass:
+
+```python
+stream_lidar_scans(owner="Car", sensor="Lidar", exclude_labels=True, exclude_reflectivities=True)
+```
+
+This needs all of the following. Otherwise the lidar renders as usual:
+
+- `bSimulateParticipatingMedia` is **off**. It is on by default.
+- Every client of the lidar sets both flags, and none sets `include_color`. The lidar switches after
+  30 captured frames of that, and back with the first request that wants more.
+- The project has a full depth pass, which Nanite, DBuffer decals or virtual textures each turn on.
+  `r.VelocityOutputPass` can be 0 (the default) or 1.
+
+Without materials, `reflectivities` and `labels` are 0, and `intensities` follow the angle of the surface
+but not its normal map. Ranges come from the same surfaces, but beams that graze an edge can differ.
+
+!!! note "It turns on an experimental engine setting"
+    The first lidar to skip materials sets `r.SceneCapture.DepthPrepassOptimization` to 1 for the whole
+    sim, so a project's own scene depth captures stop after the depth pass too. Set
+    `Tempo.Lidar.DepthOnly 0` to keep every lidar rendering materials.
+
 ### Participating media: dust, smoke and fog { #participating-media }
 
 The lidar is a scene-depth sensor, and none of the things a camera renders as dust, smoke or fog

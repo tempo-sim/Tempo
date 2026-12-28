@@ -70,6 +70,39 @@ namespace
 		return false;
 	}
 
+	TAutoConsoleVariable<bool> CVarLidarDepthOnly(
+		TEXT("Tempo.Lidar.DepthOnly"), true,
+		TEXT("Whether a lidar whose clients read neither labels nor reflectivities stops rendering after the depth pass. ")
+		TEXT("Turns r.SceneCapture.DepthPrepassOptimization on when it first does."),
+		ECVF_Default);
+
+	bool NeedsMaterials(const FLidarScanRequest& Req)
+	{
+		return !Req.Request.exclude_reflectivities() || !Req.Request.exclude_labels() || Req.Request.include_color();
+	}
+
+	bool AnyNeedsMaterials(const TArray<FLidarScanRequest>& Requests)
+	{
+		return Requests.ContainsByPredicate(&NeedsMaterials);
+	}
+
+	// Calls Visitor with the shared read as its own type.
+	template <typename VisitorType>
+	auto VisitSharedRead(const FTextureRead& Read, VisitorType&& Visitor)
+	{
+		FTextureRead& Mutable = const_cast<FTextureRead&>(Read);
+		const FName Type = Read.GetType();
+		if (Type == TEXT("LidarColorShared"))
+		{
+			return Visitor(static_cast<TLidarSharedTextureRead<FLidarPixelWithColor>&>(Mutable));
+		}
+		if (Type == TEXT("LidarDepthOnlyShared"))
+		{
+			return Visitor(static_cast<TLidarSharedTextureRead<FLidarPixelDepthOnly>&>(Mutable));
+		}
+		return Visitor(static_cast<TLidarSharedTextureRead<FLidarPixel>&>(Mutable));
+	}
+
 	bool AnyRequestsLabels(const TArray<FLidarScanRequest>& Requests)
 	{
 		for (const FLidarScanRequest& Req : Requests)
@@ -94,10 +127,16 @@ TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
 	// pending requests opt out of color, we should flip back off. The post-drain queue may be
 	// empty so we have to read color intent here.
 	bool bHadColorRequests;
+	bool bHadRequests;
+	bool bHadMaterialsRequests;
 	{
 		FScopeLock RequestsLock(&RequestsMutex);
 		bHadColorRequests = AnyRequestsColor(PendingRequests) || bColorRequestedSinceSend;
 		bColorRequestedSinceSend = false;
+		bHadRequests = !PendingRequests.IsEmpty() || bAnsweredSinceSend;
+		bAnsweredSinceSend = false;
+		bHadMaterialsRequests = AnyNeedsMaterials(PendingRequests) || bMaterialsRequestedSinceSend;
+		bMaterialsRequestedSinceSend = false;
 		LastSendTimeSeconds = GetWorld()->GetTimeSeconds();
 	}
 
@@ -119,9 +158,11 @@ TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
 	// requests pending (either newly arrived during this function or left over because the last
 	// read couldn't satisfy them).
 	bool bColorNeeded;
+	bool bMaterialsNeeded;
 	{
 		FScopeLock RequestsLock(&RequestsMutex);
 		bColorNeeded = bHadColorRequests || AnyRequestsColor(PendingRequests);
+		bMaterialsNeeded = bHadMaterialsRequests || AnyNeedsMaterials(PendingRequests);
 	}
 	if (bColorNeeded)
 	{
@@ -148,6 +189,21 @@ TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
 		if (bColorEnabled && FramesWithoutColor >= ColorOffDebounceFrames)
 		{
 			SetColorEnabled(false);
+		}
+	}
+
+	// The same for materials, except that a lidar nobody is streaming keeps the mode it has.
+	if (bMaterialsNeeded || bColorEnabled || !CanRenderDepthOnly())
+	{
+		FramesWithoutMaterials = 0;
+		SetDepthOnly(false);
+	}
+	else if (bHadRequests && LastFrameWithoutMaterials != GFrameCounter)
+	{
+		LastFrameWithoutMaterials = GFrameCounter;
+		if (++FramesWithoutMaterials >= MaterialsOffDebounceFrames)
+		{
+			SetDepthOnly(true);
 		}
 	}
 
@@ -1041,8 +1097,12 @@ namespace
 				FTempoLidarEcho Surface;
 				if (!bSurfaceOutOfReach)
 				{
-					const FVector WorldNormal = Pixel.Normal();
-					const FVector LocalNormal = InverseCaptureScale * InverseCaptureRotation.RotateVector(WorldNormal);
+					// Without materials there is no rendered normal. Where the neighbors don't give a plane
+					// either, the surface is taken to face the sensor.
+					constexpr bool bDepthOnlyPixel = std::is_same_v<PixelType, FLidarPixelDepthOnly>;
+					const FVector LocalNormal = bDepthOnlyPixel
+						? -NearestDirection
+						: InverseCaptureScale * InverseCaptureRotation.RotateVector(Pixel.Normal());
 
 					// The rendered normal carries the material's normal map. That is right for how much
 					// light comes back, but not for where the surface is, so the plane the beam is
@@ -1068,7 +1128,7 @@ namespace
 					const double CosAngleOfIncidence = FVector::DotProduct(SurfaceNormal, -RayDirectionUnit);
 					// A bump can face away from a beam whose surface faces it; it returns nothing then,
 					// not a negative intensity.
-					const double CosShadingIncidence = FMath::Max(0.0, FVector::DotProduct(LocalNormal.GetSafeNormal(), -RayDirectionUnit));
+					const double CosShadingIncidence = FMath::Max(0.0, FVector::DotProduct(bDepthOnlyPixel ? SurfaceNormal : LocalNormal.GetSafeNormal(), -RayDirectionUnit));
 
 					if (CosAngleOfIncidence >= CosMaxAngleOfIncidence)
 					{
@@ -1233,11 +1293,15 @@ bool TTextureRead<FLidarPixelWithColor>::Decode(float TransmissionTime, TempoSen
 	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
 }
 
+bool TTextureRead<FLidarPixelDepthOnly>::Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const
+{
+	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
+}
+
 TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FTextureRead& Read)
 {
-	const bool bLabelsRendered = Read.GetType() == TEXT("LidarColorShared")
-		? static_cast<const TLidarSharedTextureRead<FLidarPixelWithColor>&>(Read).bLabelsRendered
-		: static_cast<const TLidarSharedTextureRead<FLidarPixel>&>(Read).bLabelsRendered;
+	const bool bLabelsRendered = VisitSharedRead(Read, [](const auto& Shared) { return Shared.bLabelsRendered; });
+	const bool bReadDepthOnly = Read.GetType() == TEXT("LidarDepthOnlyShared");
 	if (bLabelsRendered)
 	{
 		bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(PendingRequests);
@@ -1251,7 +1315,7 @@ TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FText
 	TArray<FLidarScanRequest> Waiting;
 	for (FLidarScanRequest& Pending : PendingRequests)
 	{
-		if (Pending.Request.exclude_labels())
+		if (bReadDepthOnly ? !NeedsMaterials(Pending) : Pending.Request.exclude_labels())
 		{
 			Answered.Add(MoveTemp(Pending));
 		}
@@ -1288,9 +1352,8 @@ TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarDecodeAndRespond);
 
 		const bool bWithColor = Read->GetType() == TEXT("LidarColorShared");
-		TArray<TUniquePtr<FTextureRead>> TextureReads = bWithColor
-			? static_cast<TLidarSharedTextureRead<FLidarPixelWithColor>*>(Read.Get())->SplitIntoSlices()
-			: static_cast<TLidarSharedTextureRead<FLidarPixel>*>(Read.Get())->SplitIntoSlices();
+		const bool bReadDepthOnly = Read->GetType() == TEXT("LidarDepthOnlyShared");
+		TArray<TUniquePtr<FTextureRead>> TextureReads = VisitSharedRead(*Read, [](auto& Shared) { return Shared.SplitIntoSlices(); });
 
 		TArray<TempoSensors::LidarScanSegment> Segments;
 		Segments.SetNum(TextureReads.Num());
@@ -1300,12 +1363,16 @@ TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read
 		Decoded.SetNumZeroed(TextureReads.Num());
 		if (!Requests.IsEmpty())
 		{
-			ParallelFor(TextureReads.Num(), [&TextureReads, &Segments, &Decoded, TransmissionTimeCpy, bWithColor](int Index)
+			ParallelFor(TextureReads.Num(), [&TextureReads, &Segments, &Decoded, TransmissionTimeCpy, bWithColor, bReadDepthOnly](int Index)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarDecode);
 				if (bWithColor)
 				{
 					Decoded[Index] = static_cast<TTextureRead<FLidarPixelWithColor>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, Segments[Index]);
+				}
+				else if (bReadDepthOnly)
+				{
+					Decoded[Index] = static_cast<TTextureRead<FLidarPixelDepthOnly>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, Segments[Index]);
 				}
 				else
 				{
@@ -1360,6 +1427,8 @@ void UTempoLidar::LaunchDecodeForRead_AnyThread(const TSharedRef<FTextureRead>& 
 		return;
 	}
 	bColorRequestedSinceSend |= AnyRequestsColor(PendingRequests);
+	bAnsweredSinceSend = true;
+	bMaterialsRequestedSinceSend |= AnyNeedsMaterials(PendingRequests);
 	// With only requests that want labels waiting, a read without them is decoded for nobody, as at the
 	// game thread's send, rather than held at the head of the queue in front of the labeled read.
 	TArray<FLidarScanRequest> Requests = TakeRequestsAnsweredBy_Locked(*TextureRead);
@@ -1415,7 +1484,49 @@ void UTempoLidar::SetColorEnabled(bool bColorEnabledIn)
 	UE_LOG(LogTempoSensors, Display, TEXT("Setting owner: %s lidar: %s color enabled: %d"), *GetOwnerName(), *GetSensorName(), bColorEnabledIn);
 
 	bColorEnabled = bColorEnabledIn;
+	// Color wins, and ApplyColorEnabled rebuilds the atlas for it.
+	bDepthOnly = false;
 	ApplyColorEnabled();
+}
+
+bool UTempoLidar::CanRenderDepthOnly() const
+{
+	const UWorld* World = GetWorld();
+	return CVarLidarDepthOnly.GetValueOnGameThread() && !bSimulateParticipatingMedia
+		&& World && TempoMultiViewCapture::CanDepthPassBeComplete(World->Scene);
+}
+
+void UTempoLidar::SetDepthOnly(bool bDepthOnlyIn)
+{
+	if (bDepthOnly == bDepthOnlyIn)
+	{
+		return;
+	}
+
+	UE_LOG(LogTempoSensors, Display, TEXT("Setting owner: %s lidar: %s depth only: %d"), *GetOwnerName(), *GetSensorName(), bDepthOnlyIn);
+
+	bDepthOnly = bDepthOnlyIn;
+	if (bDepthOnly)
+	{
+		// Without this a scene depth capture still renders materials and lighting.
+		if (IConsoleVariable* Optimization = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SceneCapture.DepthPrepassOptimization")))
+		{
+			if (Optimization->GetInt() == 0)
+			{
+				Optimization->Set(1, ECVF_SetByCode);
+			}
+		}
+	}
+	for (FTempoLidarTile& Tile : Tiles)
+	{
+		Tile.bCameraCut = true;
+		// What KeepMovingPrimitivesInDepthPass set, which only depth-only captures want.
+		Tile.PostProcessSettings.bOverride_MotionBlurPerObjectSize = false;
+	}
+	if (UTempoCoreUtils::IsGameWorld(this))
+	{
+		InitSharedRenderTarget();
+	}
 }
 
 void UTempoLidar::ApplyFamilyRenderSettings()
@@ -1533,6 +1644,11 @@ void UTempoLidar::InitSharedRenderTarget()
 		SharedTextureTarget->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA32f;
 		SharedTextureTarget->InitCustomFormat(PackedX, MaxY, EPixelFormat::PF_A32B32G32R32F, true);
 	}
+	else if (bDepthOnly)
+	{
+		SharedTextureTarget->RenderTargetFormat = ETextureRenderTargetFormat::RTF_R32f;
+		SharedTextureTarget->InitCustomFormat(PackedX, MaxY, EPixelFormat::PF_R32_FLOAT, true);
+	}
 	else
 	{
 		SharedTextureTarget->RenderTargetFormat = ETextureRenderTargetFormat::RTF_RGBA16f;
@@ -1632,6 +1748,7 @@ void UTempoLidar::RenderCapture()
 
 	TArray<TUniquePtr<TTextureRead<FLidarPixel>>> Slices;
 	TArray<TUniquePtr<TTextureRead<FLidarPixelWithColor>>> SlicesWithColor;
+	TArray<TUniquePtr<TTextureRead<FLidarPixelDepthOnly>>> SlicesDepthOnly;
 	if (bColorEnabled)
 	{
 		SlicesWithColor.Reserve(NumActiveTiles);
@@ -1653,7 +1770,7 @@ void UTempoLidar::RenderCapture()
 	// results the read picks up next to the atlas. The staging ring is allocated with the atlas;
 	// without it (a reconfigure not yet applied) render without media rather than pair the read with
 	// nothing.
-	FTempoLidarParticipatingMediaViewExtension* MediaExt = bSimulateParticipatingMedia ? GetOrCreateMediaExtension() : nullptr;
+	FTempoLidarParticipatingMediaViewExtension* MediaExt = bSimulateParticipatingMedia && !bDepthOnly ? GetOrCreateMediaExtension() : nullptr;
 	const bool bMedia = MediaExt != nullptr && MediaStagingRing.IsValid(FTempoLidarParticipatingMediaViewExtension::ResultsFormat);
 
 	int32 PackedX = 0;
@@ -1693,6 +1810,11 @@ void UTempoLidar::RenderCapture()
 		else
 		{
 			ProjectionMatrix = FPerspectiveMatrix(ViewFOV, ViewFOV, 1.0f, YAxisMultiplier, NearClip, NearClip);
+		}
+
+		if (bDepthOnly)
+		{
+			TempoMultiViewCapture::KeepMovingPrimitivesInDepthPass(Tile.PostProcessSettings);
 		}
 
 		TempoMultiViewCapture::FViewSetup& Setup = ViewSetups.AddDefaulted_GetRef();
@@ -1742,6 +1864,10 @@ void UTempoLidar::RenderCapture()
 		if (bColorEnabled)
 		{
 			BuildSlice.template operator()<FLidarPixelWithColor>(SlicesWithColor);
+		}
+		else if (bDepthOnly)
+		{
+			BuildSlice.template operator()<FLidarPixelDepthOnly>(SlicesDepthOnly);
 		}
 		else
 		{
@@ -1814,20 +1940,22 @@ void UTempoLidar::RenderCapture()
 	// labels can wait longer than the debounce (a slow lidar, a long readback), so one still pending
 	// keeps the pass on too.
 	const bool bLabelsNeeded = bLabelsPending || GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
-	FTempoCustomDepthSkipViewExtension* CustomDepthSkip = bLabelsNeeded ? nullptr : GetOrCreateCustomDepthSkipExtension();
+	FTempoCustomDepthSkipViewExtension* CustomDepthSkip = bLabelsNeeded || bDepthOnly ? nullptr : GetOrCreateCustomDepthSkipExtension();
 	if (CustomDepthSkip)
 	{
 		CustomDepthSkip->SetActive(true);
 	}
 	{
 		TempoMultiViewCapture::FScopedVolumetricFogHistoryRescale ScopedFogHistory(MaxExtrapolationFactor);
-		TempoMultiViewCapture::RenderTiles(Scene, this, SharedTextureTarget, ViewSetups, ESceneCaptureSource::SCS_FinalColorLDR);
+		TempoMultiViewCapture::RenderTiles(Scene, this, SharedTextureTarget, ViewSetups,
+			bDepthOnly ? ESceneCaptureSource::SCS_SceneDepth : ESceneCaptureSource::SCS_FinalColorLDR);
 	}
 	if (CustomDepthSkip)
 	{
 		CustomDepthSkip->SetActive(false);
 	}
-	const bool bLabelsRendered = CustomDepthSkip == nullptr;
+	// A depth-only capture never reaches the custom depth pass, so there is nothing to skip.
+	const bool bLabelsRendered = CustomDepthSkip == nullptr && !bDepthOnly;
 	if (bMedia)
 	{
 		MediaExt->SetActive(false);
@@ -1839,6 +1967,12 @@ void UTempoLidar::RenderCapture()
 		NewRead = MakeShared<TLidarSharedTextureRead<FLidarPixelWithColor>>(
 			FIntPoint(PackedX, MaxY), SequenceId, CaptureTime, GetOwnerName(), GetSensorName(),
 			GetComponentTransform(), MoveTemp(SlicesWithColor), bLabelsRendered);
+	}
+	else if (bDepthOnly)
+	{
+		NewRead = MakeShared<TLidarSharedTextureRead<FLidarPixelDepthOnly>>(
+			FIntPoint(PackedX, MaxY), SequenceId, CaptureTime, GetOwnerName(), GetSensorName(),
+			GetComponentTransform(), MoveTemp(SlicesDepthOnly), bLabelsRendered);
 	}
 	else
 	{
@@ -1903,6 +2037,10 @@ FName TLidarSharedTextureRead<PixelType>::GetType() const
 	if constexpr (std::is_same_v<PixelType, FLidarPixel>)
 	{
 		return TEXT("LidarShared");
+	}
+	else if constexpr (std::is_same_v<PixelType, FLidarPixelDepthOnly>)
+	{
+		return TEXT("LidarDepthOnlyShared");
 	}
 	else
 	{
@@ -1980,3 +2118,4 @@ TArray<TUniquePtr<FTextureRead>> TLidarSharedTextureRead<PixelType>::SplitIntoSl
 
 template struct TLidarSharedTextureRead<FLidarPixel>;
 template struct TLidarSharedTextureRead<FLidarPixelWithColor>;
+template struct TLidarSharedTextureRead<FLidarPixelDepthOnly>;

@@ -180,6 +180,16 @@ namespace TempoMultiViewCapture
 	// bottom by the skew.
 	TEMPOSENSORS_API FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix);
 
+	// Whether the scene's depth pass can draw every opaque and masked primitive, so a SCS_SceneDepth capture
+	// that stops after it misses nothing. False when it draws only occluders. With the engine's default,
+	// r.VelocityOutputPass=0, it leaves moving primitives to the velocity pass, which such a capture never
+	// reaches, unless the view's settings went through KeepMovingPrimitivesInDepthPass.
+	TEMPOSENSORS_API bool CanDepthPassBeComplete(const FSceneInterface* Scene);
+
+	// Makes a view with these settings have no primitive with a velocity of its own, so the depth pass draws
+	// the moving ones too. Only for a view whose velocities nothing reads.
+	TEMPOSENSORS_API void KeepMovingPrimitivesInDepthPass(FPostProcessSettings& Settings);
+
 	// Render thread, after visibility and before the base pass. Marks a view being rendered as
 	// having no custom depth primitives, so the renderer skips the view's custom depth pass and
 	// binds its cleared fallback wherever the custom depth or stencil is sampled.
