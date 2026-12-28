@@ -134,6 +134,89 @@ bool FTempoCarlaPointsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoCarlaPointsReferenceTest, "Tempo.CarlaBridge.Conversions.LidarPointsMatchReference", TestFlags)
+bool FTempoCarlaPointsReferenceTest::RunTest(const FString& Parameters)
+{
+	using namespace TempoCarlaBridge;
+	// Segments with holes, beams in either direction, seams and wraps inside a segment, and beams that are
+	// not in order at all, against converting and sorting every return by itself.
+	const TSharedRef<FLidarBeamTables> Tables = MakeShared<FLidarBeamTables>();
+	FRandomStream Random(1);
+	for (int32 Case = 0; Case < 48; ++Case)
+	{
+		const bool bReverse = Case % 2 != 0;
+		const bool bJitter = Case % 4 >= 2;
+		constexpr int32 NumBeams = 40;
+		constexpr int32 NumSegments = 3;
+		const TArray<double> Elevations = { 12.0, 3.0, -7.0, -25.0, -31.0 };
+		const FLidarSweep Sweep = FLidarSweep::Make(Random.FRandRange(0.0f, 359.0f), 10.0, 360.0, Case % 3 == 0 ? 0.1 : 0.03);
+		FLidarEffects Effects;
+		Effects.AtmosphereAttenuationRate = 0.004f;
+
+		struct FExpected
+		{
+			double Offset;
+			FVector Position;
+			float Intensity;
+		};
+		TArray<TArray<FExpected>> Expected;
+		Expected.SetNum(Elevations.Num());
+		FLidarSweepBuilder Builder(Elevations.Num(), Sweep, Effects, Tables);
+		bool bDone = false;
+		// Repeat patterns, so that some tables are found again.
+		FRandomStream Jitter(Case % 8);
+		for (const int32 SegmentIndex : { 2, 0, 1 })
+		{
+			const double Step = 120.0 / NumBeams;
+			const double FirstYaw = -180.0 + SegmentIndex * 120.0;
+			TUniquePtr<FTempoLidarSegment> Segment = bReverse
+				? MakeSegment(FirstYaw + 120.0 - Step, -Step, NumBeams, Elevations, 1.0f, NumSegments)
+				: MakeSegment(FirstYaw, Step, NumBeams, Elevations, 1.0f, NumSegments);
+			float* const Distances = const_cast<float*>(Segment->Get<float>(ETempoLidarField::Distances));
+			float* const Azimuths = const_cast<float*>(Segment->Get<float>(ETempoLidarField::Azimuths));
+			const float* const SegmentElevations = Segment->Get<float>(ETempoLidarField::Elevations);
+			for (int32 Index = 0; Index < NumBeams * Elevations.Num(); ++Index)
+			{
+				Distances[Index] = Random.GetFraction() < 0.2f ? 0.0f : Random.FRandRange(1.0f, 100.0f);
+				if (bJitter)
+				{
+					Azimuths[Index] += Jitter.FRandRange(-0.2f, 0.2f);
+				}
+				const double Azimuth = -static_cast<double>(Azimuths[Index]);
+				const TOptional<double> Offset = Sweep.GetOffset(FMath::RadiansToDegrees(Azimuth));
+				if (Distances[Index] > 0.0f && Offset.IsSet())
+				{
+					const double Elevation = SegmentElevations[Index];
+					const double Horizontal = Distances[Index] * FMath::Cos(Elevation);
+					Expected[Index % Elevations.Num()].Add({ Offset.GetValue(),
+						FVector(Horizontal * FMath::Cos(Azimuth), Horizontal * FMath::Sin(Azimuth), Distances[Index] * FMath::Sin(Elevation)),
+						FMath::Exp(-Effects.AtmosphereAttenuationRate * Distances[Index]) });
+				}
+			}
+			bDone = Builder.AddSegment(*Segment);
+		}
+		TestTrue(TEXT("Done after every segment"), bDone);
+
+		const TArray<TArray<FLidarPoint>> Points = Builder.Finish();
+		for (int32 Channel = 0; Channel < Elevations.Num(); ++Channel)
+		{
+			TArray<FExpected>& Reference = Expected[Channel];
+			Reference.StableSort([](const FExpected& A, const FExpected& B) { return A.Offset < B.Offset; });
+			bool bSame = Points[Channel].Num() == Reference.Num();
+			for (int32 Index = 0; bSame && Index < Reference.Num(); ++Index)
+			{
+				const FLidarPoint& Point = Points[Channel][Index];
+				bSame = FVector(Point.X, Point.Y, Point.Z).Equals(Reference[Index].Position, 5e-5) && Point.Intensity == Reference[Index].Intensity;
+			}
+			if (!bSame)
+			{
+				AddError(FString::Printf(TEXT("Case %d, channel %d differs from the reference (%d points for %d)"), Case, Channel, Points[Channel].Num(), Reference.Num()));
+			}
+		}
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoCarlaEffectsTest, "Tempo.CarlaBridge.Conversions.LidarEffects", TestFlags)
 bool FTempoCarlaEffectsTest::RunTest(const FString& Parameters)
 {

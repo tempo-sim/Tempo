@@ -67,11 +67,41 @@ namespace TempoCarlaBridge
 		float Intensity = 0.0f;
 	};
 
+	// The directions of a lidar's beams, segment by segment. They are the same scan after scan, and take
+	// longer to work out than all the rest of turning ranges into points. Thread safe.
+	class FLidarBeamTables
+	{
+	public:
+		struct FTable
+		{
+			int32 HorizontalBeams = 0;
+			int32 VerticalBeams = 0;
+			// What it was made from, by the segment's index.
+			TArray<float> Azimuths;
+			TArray<float> Elevations;
+			// The rest by channel, then in the order a sweep fires them. SourceIndices are the segment's.
+			TArray<int32> SourceIndices;
+			TArray<FVector3f> Directions;
+			// Unreal's yaw, relative to the sensor.
+			TArray<double> AzimuthDegrees;
+		};
+
+		// The table for a segment's beams, made if there isn't one.
+		TSharedRef<const FTable> Get(const FTempoLidarSegment& Segment);
+
+	private:
+		static constexpr int32 MaxTables = 16;
+		FCriticalSection Mutex;
+		TArray<TSharedRef<const FTable>> Tables;
+	};
+
 	// Collects one tick's sweep from the segments of a whole scan. Not thread safe.
 	class FLidarSweepBuilder
 	{
 	public:
-		FLidarSweepBuilder(int32 NumChannelsIn, const FLidarSweep& SweepIn, const FLidarEffects& EffectsIn);
+		// Pass the same tables for every scan of a lidar.
+		FLidarSweepBuilder(int32 NumChannelsIn, const FLidarSweep& SweepIn, const FLidarEffects& EffectsIn,
+			const TSharedRef<FLidarBeamTables>& BeamTablesIn = MakeShared<FLidarBeamTables>());
 
 		// Returns true once every segment of the scan has been added.
 		bool AddSegment(const FTempoLidarSegment& Segment);
@@ -85,9 +115,17 @@ namespace TempoCarlaBridge
 			FLidarPoint Point;
 			float SweepOffset = 0.0f;
 		};
-		TArray<TArray<FReturn>> Channels;
+		// Channel's returns are the first NumReturns[Channel] from Channel * MaxReturns.
+		struct FSegmentReturns
+		{
+			int32 MaxReturns = 0;
+			TArray<int32> NumReturns;
+			TArray<FReturn> Returns;
+		};
+		int32 NumChannels;
+		TArray<FSegmentReturns> Segments;
+		TSharedRef<FLidarBeamTables> BeamTables;
 		FLidarSweep Sweep;
 		FLidarEffects Effects;
-		int32 NumSegments = 0;
 	};
 }
