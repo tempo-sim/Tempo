@@ -1,0 +1,71 @@
+// Copyright Tempo Simulation, LLC. All Rights Reserved
+
+// Turns a camera's final image, which packs color, label and depth in one texel, into an image of one of
+// them, four bytes to a pixel in FColor's order, ready to be sent. See FCameraPixelNoDepth and
+// FCameraPixelWithDepth for the packing.
+
+#include "/Engine/Private/Common.ush"
+
+Texture2D<float4> InputTexture;
+uint2 InputSize;
+uint bInputHasDepth;
+uint ImageKind;
+uint OutputOffset;
+// A depth is 2^(DepthLog2Scale + Code * DepthLog2PerCode), as a fraction of the range it is encoded over.
+float DepthLog2Scale;
+float DepthLog2PerCode;
+// 256 bytes: what to write for each label.
+uint4 LabelMap[16];
+
+RWByteAddressBuffer Output;
+
+uint PackBGRA(uint R, uint G, uint B)
+{
+	return B | (G << 8) | (R << 16) | 0xFF000000u;
+}
+
+[numthreads(THREADGROUP_SIZE, THREADGROUP_SIZE, 1)]
+void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	if (any(DispatchThreadId.xy >= InputSize))
+	{
+		return;
+	}
+
+	const float4 Texel = InputTexture.Load(int3(DispatchThreadId.xy, 0));
+	uint3 Color;
+	uint Label;
+	uint DepthLane = 0;
+	if (bInputHasDepth)
+	{
+		const uint4 Words = (uint4)(Texel * 65535.0f + 0.5f);
+		Color = uint3(Words.x & 0xFF, Words.x >> 8, Words.y & 0xFF);
+		Label = Words.y >> 8;
+		DepthLane = Words.z | (Words.w << 16);
+	}
+	else
+	{
+		const uint4 Bytes = (uint4)(Texel * 255.0f + 0.5f);
+		Color = Bytes.rgb;
+		Label = Bytes.a;
+	}
+
+	uint Pixel;
+	if (ImageKind == KIND_COLOR)
+	{
+		Pixel = PackBGRA(Color.r, Color.g, Color.b);
+	}
+	else if (ImageKind == KIND_DEPTH)
+	{
+		const uint Code = (DepthLane >> 2) & MAX_DEPTH_CODE;
+		const float Fraction = saturate(exp2(DepthLog2Scale + (float)Code * DepthLog2PerCode));
+		const uint Depth = min((uint)(Fraction * 16777215.0f + 0.5f), 16777215u);
+		Pixel = PackBGRA(Depth & 0xFF, (Depth >> 8) & 0xFF, Depth >> 16);
+	}
+	else
+	{
+		const uint Word = LabelMap[Label >> 4][(Label >> 2) & 3];
+		Pixel = PackBGRA((Word >> ((Label & 3) * 8)) & 0xFF, 0, 0);
+	}
+	Output.Store(OutputOffset + (DispatchThreadId.y * InputSize.x + DispatchThreadId.x) * 4, Pixel);
+}

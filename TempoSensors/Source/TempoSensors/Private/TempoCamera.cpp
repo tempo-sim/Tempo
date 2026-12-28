@@ -3,6 +3,7 @@
 #include "TempoCamera.h"
 
 #include "TempoActorLabeler.h"
+#include "TempoCameraEncodedImages.h"
 #include "TempoCameraExposureMeter.h"
 #include "TempoCameraStreamRequests.h"
 #include "TempoCameraVideoEncoder.h"
@@ -896,6 +897,9 @@ UTempoCamera::UTempoCamera()
 	PixelFormatOverride = EPixelFormat::PF_Unknown;
 
 	ApplyPhotorealisticRenderSettings(PostProcessSettings, ShowFlags, bUseRayTracingIfEnabled);
+
+	// Here, so that the render thread never sees it change.
+	EncodedImages = MakeShared<FTempoCameraEncodedImages, ESPMode::ThreadSafe>();
 }
 
 bool UTempoCamera::HasDetectedParameterChange() const
@@ -1322,6 +1326,31 @@ void UTempoCamera::RequestMeasurement(FBoundingBoxesRequest Request)
 	bRequestedSinceCapture = true;
 }
 
+void UTempoCamera::RequestMeasurement(FEncodedImageRequest Request)
+{
+	const ETempoEncodedImageKind Kind = Request.Kind;
+	PendingEncodedImageRequests.Add(MoveTemp(Request));
+	if (Kind == ETempoEncodedImageKind::Color)
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		LastColorRequestFrame = GFrameCounter;
+	}
+	else if (Kind == ETempoEncodedImageKind::Label)
+	{
+		LastLabelRequestFrame = GFrameCounter;
+	}
+	else if (Kind == ETempoEncodedImageKind::Depth)
+	{
+		{
+			FScopeLock RequestsLock(&RequestsMutex);
+			bDepthRequestedSinceSend = true;
+		}
+		// As for a decoded depth image.
+		FramesWithoutDepth = 0;
+		SetDepthEnabled(true);
+	}
+}
+
 void UTempoCamera::RequestMeasurement(FVideoRequest Request)
 {
 	// Add the request and lazily create the encoder under the lock: OnRenderCompleted reads both
@@ -1414,9 +1443,29 @@ bool UTempoCamera::SetCalibratedIntrinsics(const FIntPoint& InSizeXY, double Foc
 	return true;
 }
 
+bool UTempoCamera::IsAwaitingRender()
+{
+	return Super::IsAwaitingRender() || EncodedImages->IsPending();
+}
+
+void UTempoCamera::BlockUntilMeasurementsReady() const
+{
+	if (EncodedImages->IsPending())
+	{
+		ENQUEUE_RENDER_COMMAND(TempoAnswerEncodedImages)(
+			[EncodedImages = EncodedImages](FRHICommandListImmediate& RHICmdList)
+			{
+				EncodedImages->Answer_RenderThread(RHICmdList, /*bWait=*/true);
+			});
+	}
+	// Flushes the render thread.
+	Super::BlockUntilMeasurementsReady();
+}
+
 void UTempoCamera::OnRenderCompleted()
 {
 	Super::OnRenderCompleted();
+	EncodedImages->Answer_RenderThread(FRHICommandListExecutor::GetImmediateCommandList(), /*bWait=*/false);
 	LaunchDecodeForCompletedRead_RenderThread();
 
 	UTextureRenderTarget2D* RT = SharedFinalTextureTarget;
@@ -2065,6 +2114,11 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 			|| GFrameCounter - LastColorRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 		bLabelsPending = !PendingLabelImageRequests.IsEmpty() || !PendingBoundingBoxesRequests.IsEmpty();
 	}
+	for (const FEncodedImageRequest& Request : PendingEncodedImageRequests)
+	{
+		bColorPending |= Request.Kind == ETempoEncodedImageKind::Color;
+		bLabelsPending |= Request.Kind == ETempoEncodedImageKind::Label;
+	}
 	P.bLabelsNeeded = bLabelsPending || GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 	// Depth and labels need no lighting, so render unlit while nothing asks for color. A capture that
 	// nothing asked anything of keeps its color.
@@ -2360,47 +2414,74 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	const bool bLabelsNeeded = P.bLabelsNeeded;
 	FTempoCustomDepthSkipViewExtension* CustomDepthSkip = GetOrCreateCustomDepthSkipExtension();
 
-	// Build the FTextureRead for the stitched output, sized to the camera's final SizeXY.
-	TMap<uint8, uint8> InstanceToSemanticMap;
-	TSet<uint8> ClassInstanceIds;
-	if (UTempoActorLabeler* Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
+	// The encoded images that this capture has what it takes for. The others wait.
+	TArray<FEncodedImageRequest> EncodedImageRequests;
+	for (int32 Index = 0; Index < PendingEncodedImageRequests.Num();)
 	{
-		InstanceToSemanticMap = Labeler->GetInstanceToSemanticIdMap();
-		ClassInstanceIds = Labeler->GetClassInstanceIds();
+		const ETempoEncodedImageKind Kind = PendingEncodedImageRequests[Index].Kind;
+		if ((Kind == ETempoEncodedImageKind::Color && !P.bColorNeeded)
+			|| (Kind == ETempoEncodedImageKind::Depth && !bDepthEnabled)
+			|| (Kind == ETempoEncodedImageKind::Label && !bLabelsNeeded))
+		{
+			++Index;
+			continue;
+		}
+		EncodedImageRequests.Add(MoveTemp(PendingEncodedImageRequests[Index]));
+		PendingEncodedImageRequests.RemoveAt(Index);
+	}
+
+	// Reading back the packed image as well is for nothing if nobody has asked for what is decoded from it.
+	bool bReadPackedImage = EncodedImageRequests.IsEmpty() || bRequestedSinceCapture;
+	if (!bReadPackedImage)
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		bReadPackedImage = GetPendingRequestKinds_Locked() != 0;
 	}
 
 	TSharedPtr<FTextureRead> NewRead;
-	if (bDepthEnabled)
+	if (bReadPackedImage)
 	{
-		NewRead = MakeShared<TTextureRead<FCameraPixelWithDepth>>(
-			SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MinDepth, MaxDepth, MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds),
-			bLabelsNeeded);
-	}
-	else
-	{
-		NewRead = MakeShared<TTextureRead<FCameraPixelNoDepth>>(
-			SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds), bLabelsNeeded);
-	}
-
-	NewRead->bColorRendered = P.bColorNeeded;
-	NewRead->StagingTexture = AcquireNextStagingTexture();
-
-	// The readback watcher reads this off the render thread and launches the decode straight away,
-	// through the camera's handle, instead of leaving it to the render thread's next poll or the game
-	// thread's next send. While a client steps, neither runs until the step it is running ends.
-	NewRead->OnReadCompleteOffRenderThread = [Handle = TWeakPtr<FLaunchHandle>(LaunchHandle)](const TSharedRef<FTextureRead>&)
-	{
-		if (const TSharedPtr<FLaunchHandle> Pinned = Handle.Pin())
+		// Build the FTextureRead for the stitched output, sized to the camera's final SizeXY.
+		TMap<uint8, uint8> InstanceToSemanticMap;
+		TSet<uint8> ClassInstanceIds;
+		if (UTempoActorLabeler* Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
 		{
-			FScopeLock Lock(&Pinned->Lock);
-			if (Pinned->Camera)
-			{
-				Pinned->Camera->LaunchDecodeForCompletedRead_RenderThread();
-			}
+			InstanceToSemanticMap = Labeler->GetInstanceToSemanticIdMap();
+			ClassInstanceIds = Labeler->GetClassInstanceIds();
 		}
-	};
+
+		if (bDepthEnabled)
+		{
+			NewRead = MakeShared<TTextureRead<FCameraPixelWithDepth>>(
+				SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
+				GetComponentTransform(), MinDepth, MaxDepth, MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds),
+				bLabelsNeeded);
+		}
+		else
+		{
+			NewRead = MakeShared<TTextureRead<FCameraPixelNoDepth>>(
+				SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
+				GetComponentTransform(), MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds), bLabelsNeeded);
+		}
+
+		NewRead->bColorRendered = P.bColorNeeded;
+		NewRead->StagingTexture = AcquireNextStagingTexture();
+
+		// The readback watcher reads this off the render thread and launches the decode straight away,
+		// through the camera's handle, instead of leaving it to the render thread's next poll or the game
+		// thread's next send. While a client steps, neither runs until the step it is running ends.
+		NewRead->OnReadCompleteOffRenderThread = [Handle = TWeakPtr<FLaunchHandle>(LaunchHandle)](const TSharedRef<FTextureRead>&)
+		{
+			if (const TSharedPtr<FLaunchHandle> Pinned = Handle.Pin())
+			{
+				FScopeLock Lock(&Pinned->Lock);
+				if (Pinned->Camera)
+				{
+					Pinned->Camera->LaunchDecodeForCompletedRead_RenderThread();
+				}
+			}
+		};
+	}
 
 	{
 		// SequenceId under the lock: a request can arrive off the game thread (the ROS bridge asks again
@@ -2604,10 +2685,32 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	}
 
 	// Staging copy + fence: lands behind the Canvas stitch in the render-thread FIFO.
-	Sink.Command([NewRead, SharedRTResource]()
+	if (NewRead)
 	{
-		FTextureRead::EnqueueStagingCopy(NewRead, SharedRTResource);
-	});
+		Sink.Command([NewRead, SharedRTResource]()
+		{
+			FTextureRead::EnqueueStagingCopy(NewRead, SharedRTResource);
+		});
+	}
+	if (!EncodedImageRequests.IsEmpty())
+	{
+		FTempoCameraEncodedImages::FCapture Capture;
+		Capture.Size = SizeXY;
+		// Incremented above.
+		Capture.Header.SequenceId = SequenceId - 1;
+		Capture.Header.CaptureTime = GetWorld()->GetTimeSeconds();
+		Capture.Header.TransmissionTime = Capture.Header.CaptureTime;
+		Capture.Header.OwnerName = GetOwnerName();
+		Capture.Header.SensorName = GetSensorName();
+		Capture.Header.SensorTransform = GetComponentTransform();
+		Capture.bHasDepth = bDepthEnabled;
+		Capture.MinDepth = MinDepth;
+		Capture.MaxDepth = MaxDepth;
+		Sink.Command([EncodedImages = EncodedImages, SharedRTResource, Capture, Requests = MoveTemp(EncodedImageRequests)]() mutable
+		{
+			EncodedImages->Enqueue(SharedRTResource, Capture, MoveTemp(Requests));
+		});
+	}
 
 	// Hand the capture to the video encoder, with the request waiting for it (see FVideoCapture). Queued
 	// behind the RT draws above, so by the time it runs SharedFinalTextureTarget holds this capture, and
@@ -2618,7 +2721,7 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	{
 		VideoCapture.bUnencoded = true;
 		VideoCapture.SequenceId = SequenceId - 1;
-		VideoCapture.CaptureTime = NewRead->CaptureTime;
+		VideoCapture.CaptureTime = GetWorld()->GetTimeSeconds();
 		FScopeLock VideoStateLock(&VideoStateMutex);
 		VideoCapture.TakeSettings(PendingVideoRequests);
 	}
@@ -2631,7 +2734,10 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 			});
 	});
 
-	TextureReadQueue.Enqueue(MoveTemp(NewRead));
+	if (NewRead)
+	{
+		TextureReadQueue.Enqueue(MoveTemp(NewRead));
+	}
 }
 
 // ------------------------------------------------------------------------------------

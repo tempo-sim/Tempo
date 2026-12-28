@@ -4,6 +4,7 @@
 
 #include "TempoSensorsTypes.h"
 
+#include "Containers/StaticArray.h"
 #include "CoreMinimal.h"
 #include "Delegates/IDelegateInstance.h"
 
@@ -119,6 +120,25 @@ struct FTempoDepthImage : FTempoImage
 // One label per pixel, a byte each: a semantic or an instance ID, per the label type setting.
 struct FTempoLabelImage : FTempoImage
 {
+};
+
+enum class ETempoEncodedImageKind : uint8
+{
+	// Alpha 255.
+	Color,
+	// 24 bits, linear in depth, the least significant byte in R and the most in B.
+	Depth,
+	// One byte, in R.
+	Label,
+};
+
+// An image the GPU has encoded for sending. Its pixels are in the GPU's readback buffer: they are only
+// there until the request's Respond returns.
+struct FTempoEncodedImage : FTempoMeasurement
+{
+	int32 Width = 0;
+	int32 Height = 0;
+	TConstArrayView<FColor> Pixels;
 };
 
 struct FTempoBoundingBox2D
@@ -279,6 +299,17 @@ struct FLabelImageRequest : TTempoMeasurementRequest<FTempoLabelImage>
 struct FDepthImageRequest : TTempoMeasurementRequest<FTempoDepthImage>
 {
 	int32 MinSequenceId = 0;
+};
+
+// Answered straight from the readback, by the very next capture, without a decode on the CPU. MakeMeasurement
+// is not used.
+struct FEncodedImageRequest : TTempoMeasurementRequest<FTempoEncodedImage>
+{
+	ETempoEncodedImageKind Kind = ETempoEncodedImageKind::Color;
+	// For depth: that of the largest 24-bit value.
+	float DepthRangeMeters = 1000.0f;
+	// For labels: the byte to write for each.
+	TStaticArray<uint8, 256> LabelMap = TStaticArray<uint8, 256>(InPlace, 0);
 };
 
 struct FBoundingBoxesRequest : TTempoMeasurementRequest<FTempoBoundingBoxes>

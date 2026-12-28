@@ -46,6 +46,50 @@ namespace
 		}
 	}
 
+	TAutoConsoleVariable<int32> CVarEncodeOnGPU(
+		TEXT("Tempo.CarlaBridge.EncodeOnGPU"), 1,
+		TEXT("Whether the GPU writes cameras' images as CARLA sends them (1), or the CPU converts them (0). 2 does ")
+		TEXT("both from the same capture, sends the GPU's, and logs how they differ."));
+
+	// The two encodings of one image, for the comparison.
+	struct FImagePair
+	{
+		explicit FImagePair(const TCHAR* InName) : Name(InName) {}
+
+		void Add(int32 Index, TConstArrayView<FColor> Image)
+		{
+			FScopeLock Lock(&Mutex);
+			Images[Index] = TArray<FColor>(Image);
+			if (Images[0].IsEmpty() || Images[0].Num() != Images[1].Num())
+			{
+				return;
+			}
+			int32 NumDifferent = 0;
+			int32 Largest = 0;
+			for (int32 Pixel = 0; Pixel < Images[0].Num(); ++Pixel)
+			{
+				const FColor A = Images[0][Pixel];
+				const FColor B = Images[1][Pixel];
+				if (A != B)
+				{
+					++NumDifferent;
+					const auto Value = [](FColor Color) { return Color.R + (Color.G << 8) + (Color.B << 16); };
+					Largest = FMath::Max(Largest, A.A != B.A ? MAX_int32 : FMath::Abs(Value(A) - Value(B)));
+				}
+			}
+			UE_LOG(LogTempoCarlaBridge, Display, TEXT("GPU and CPU %s: %d of %d pixels differ, by at most %d"), Name, NumDifferent, Images[0].Num(), Largest);
+		}
+
+		const TCHAR* Name;
+		FCriticalSection Mutex;
+		TArray<FColor> Images[2];
+	};
+
+	TSharedPtr<FImagePair> MakePair(int32 Mode, const TCHAR* Name)
+	{
+		return Mode == 2 ? MakeShared<FImagePair>(Name) : TSharedPtr<FImagePair>();
+	}
+
 	UTempoCarlaBridgeSubsystem* GetBridge(const AActor& Sensor)
 	{
 		return Sensor.GetWorld()->GetSubsystem<UTempoCarlaBridgeSubsystem>();
@@ -151,13 +195,39 @@ void ATempoCarlaCamera::PostPhysTick(UWorld* World, ELevelTick TickType, float D
 		return;
 	}
 
-	FColorImageRequest Request;
-	Request.Format = ETempoColorFormat::BGRA8;
-	RequestFrom(*TempoCamera, *this, Receiver, MoveTemp(Request), [this](const FTempoColorImage& Image, const FSensorCaptureContext& Context)
+	const int32 Mode = CVarEncodeOnGPU.GetValueOnGameThread();
+	const TSharedPtr<FImagePair> Pair = MakePair(Mode, TEXT("color"));
+	UTempoCarlaCameraComponent& Camera = *TempoCamera;
+	if (Mode != 0)
 	{
-		SendDataToClient(static_cast<ASceneCaptureCamera&>(*this),
-			TArrayView<const FColor>(reinterpret_cast<const FColor*>(Image.GetData()), Image.Width * Image.Height), Context);
-	});
+		FEncodedImageRequest Request;
+		Request.Kind = ETempoEncodedImageKind::Color;
+		RequestFrom(Camera, *this, Receiver, MoveTemp(Request), [this, Pair](const FTempoEncodedImage& Image, const FSensorCaptureContext& Context)
+		{
+			SendDataToClient(static_cast<ASceneCaptureCamera&>(*this), Image.Pixels, Context);
+			if (Pair)
+			{
+				Pair->Add(0, Image.Pixels);
+			}
+		});
+	}
+	if (Mode != 1)
+	{
+		FColorImageRequest Request;
+		Request.Format = ETempoColorFormat::BGRA8;
+		RequestFrom(Camera, *this, Receiver, MoveTemp(Request), [this, Pair](const FTempoColorImage& Image, const FSensorCaptureContext& Context)
+		{
+			const TConstArrayView<FColor> Encoded(reinterpret_cast<const FColor*>(Image.GetData()), Image.Width * Image.Height);
+			if (Pair)
+			{
+				Pair->Add(1, Encoded);
+			}
+			else
+			{
+				SendDataToClient(static_cast<ASceneCaptureCamera&>(*this), Encoded, Context);
+			}
+		});
+	}
 }
 
 // ------------------------------------------------------------------------------------
@@ -199,11 +269,39 @@ void ATempoCarlaDepthCamera::PostPhysTick(UWorld* World, ELevelTick TickType, fl
 		return;
 	}
 
-	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FDepthImageRequest(), [this](const FTempoDepthImage& Image, const FSensorCaptureContext& Context)
+	const int32 Mode = CVarEncodeOnGPU.GetValueOnGameThread();
+	const TSharedPtr<FImagePair> Pair = MakePair(Mode, TEXT("depth"));
+	UTempoCarlaCameraComponent& Camera = GetCameraToShare(*this, *TempoCamera);
+	if (Mode != 0)
 	{
-		TempoCarlaBridge::EncodeDepthImage(Image.GetDepths(), Image.Width, Image.Height, Pixels);
-		SendDataToClient(static_cast<ADepthCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
-	});
+		FEncodedImageRequest Request;
+		Request.Kind = ETempoEncodedImageKind::Depth;
+		Request.DepthRangeMeters = TempoCarlaBridge::MaxCarlaDepth;
+		RequestFrom(Camera, *this, Receiver, MoveTemp(Request), [this, Pair](const FTempoEncodedImage& Image, const FSensorCaptureContext& Context)
+		{
+			SendDataToClient(static_cast<ADepthCamera&>(*this), Image.Pixels, Context);
+			if (Pair)
+			{
+				Pair->Add(0, Image.Pixels);
+			}
+		});
+	}
+	if (Mode != 1)
+	{
+		RequestFrom(Camera, *this, Receiver, FDepthImageRequest(), [this, Pair](const FTempoDepthImage& Image, const FSensorCaptureContext& Context)
+		{
+			TempoCarlaBridge::EncodeDepthImage(Image.GetDepths(), Image.Width, Image.Height, Pixels);
+			const TConstArrayView<FColor> Encoded(Pixels);
+			if (Pair)
+			{
+				Pair->Add(1, Encoded);
+			}
+			else
+			{
+				SendDataToClient(static_cast<ADepthCamera&>(*this), Encoded, Context);
+			}
+		});
+	}
 }
 
 // ------------------------------------------------------------------------------------
@@ -256,12 +354,40 @@ void ATempoCarlaSemanticSegmentationCamera::PostPhysTick(UWorld* World, ELevelTi
 	}
 	Bridge->LabelNewActors();
 
-	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FLabelImageRequest(),
-		[this, ClassOfLabel = Bridge->GetClassOfLabel()](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
+	const int32 Mode = CVarEncodeOnGPU.GetValueOnGameThread();
+	const TSharedPtr<FImagePair> Pair = MakePair(Mode, TEXT("labels"));
+	UTempoCarlaCameraComponent& Camera = GetCameraToShare(*this, *TempoCamera);
+	const TStaticArray<uint8, 256> ClassOfLabel = Bridge->GetClassOfLabel();
+	if (Mode != 0)
 	{
-		TempoCarlaBridge::EncodeLabelImage(Image.GetData(), Image.Width, Image.Height, ClassOfLabel, Pixels);
-		SendDataToClient(static_cast<ASemanticSegmentationCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
-	});
+		FEncodedImageRequest Request;
+		Request.Kind = ETempoEncodedImageKind::Label;
+		Request.LabelMap = ClassOfLabel;
+		RequestFrom(Camera, *this, Receiver, MoveTemp(Request), [this, Pair](const FTempoEncodedImage& Image, const FSensorCaptureContext& Context)
+		{
+			SendDataToClient(static_cast<ASemanticSegmentationCamera&>(*this), Image.Pixels, Context);
+			if (Pair)
+			{
+				Pair->Add(0, Image.Pixels);
+			}
+		});
+	}
+	if (Mode != 1)
+	{
+		RequestFrom(Camera, *this, Receiver, FLabelImageRequest(), [this, Pair, ClassOfLabel](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
+		{
+			TempoCarlaBridge::EncodeLabelImage(Image.GetData(), Image.Width, Image.Height, ClassOfLabel, Pixels);
+			const TConstArrayView<FColor> Encoded(Pixels);
+			if (Pair)
+			{
+				Pair->Add(1, Encoded);
+			}
+			else
+			{
+				SendDataToClient(static_cast<ASemanticSegmentationCamera&>(*this), Encoded, Context);
+			}
+		});
+	}
 }
 
 // ------------------------------------------------------------------------------------

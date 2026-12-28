@@ -24,6 +24,7 @@ class FTextureRenderTargetResource;
 
 class FTempoMotionVectorRewarpViewExtension;
 class FTempoCustomDepthSkipViewExtension;
+class FTempoCameraEncodedImages;
 class FTempoCameraExposureMeter;
 struct FLensModel;
 struct FDistortionRenderConfig;
@@ -353,6 +354,8 @@ public:
 	void RequestMeasurement(FDepthImageRequest Request);
 	void RequestMeasurement(FBoundingBoxesRequest Request);
 	void RequestMeasurement(FVideoRequest Request);
+	// Game thread only.
+	void RequestMeasurement(FEncodedImageRequest Request);
 
 	// The same, answered with gRPC messages.
 	void RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation);
@@ -389,6 +392,8 @@ public:
 	// Render-thread hook. Encodes a frame for any pending video stream subscribers, layered on top
 	// of the base CPU readback path. Called via UTempoSensorServiceSubsystem::OnRenderFrameCompleted.
 	virtual void OnRenderCompleted() override;
+	virtual bool IsAwaitingRender() override;
+	virtual void BlockUntilMeasurementsReady() const override;
 
 	// Releases the motion vector rewarp extension once Super has deactivated the tiles.
 	virtual void OnUnregister() override;
@@ -442,7 +447,7 @@ public:
 protected:
 	// Whether to capture this frame: a request is waiting, or one has been since the last capture. See
 	// bRequestedSinceCapture.
-	virtual bool HasPendingRequests() const override { return bRequestedSinceCapture || HasPendingCameraRequests(); }
+	virtual bool HasPendingRequests() const override { return bRequestedSinceCapture || HasPendingCameraRequests() || !PendingEncodedImageRequests.IsEmpty(); }
 	virtual int32 GetNumActiveTiles() const override;
 	virtual void RenderCapture() override;
 
@@ -628,6 +633,9 @@ protected:
 	TArray<FDepthImageRequest> PendingDepthImageRequests;
 	TArray<FBoundingBoxesRequest> PendingBoundingBoxesRequests;
 	mutable FCriticalSection RequestsMutex;
+	// Taken by the next capture that can answer them. Game thread only.
+	TArray<FEncodedImageRequest> PendingEncodedImageRequests;
+	TSharedPtr<FTempoCameraEncodedImages, ESPMode::ThreadSafe> EncodedImages;
 	bool bDepthRequestedSinceSend = false;
 	// Whether an image request has been waiting at some point since the last capture: set as one
 	// arrives, and by a capture that leaves one waiting. Game thread only. The server takes a stream's
