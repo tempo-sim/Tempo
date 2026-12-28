@@ -1,0 +1,38 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "TempoCarlaBridge",
+	"Description": "Tempo's cameras and lidar as CARLA sensors, for CARLA projects and their unmodified clients",
+	"Category": "Tempo",
+	"CreatedBy": "Tempo Simulation, LLC",
+	"CreatedByURL": "http://temposimulation.com",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"EnabledByDefault": false,
+	"Modules": [
+		{
+			"Name": "TempoCarlaBridge",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "TempoCore",
+			"Enabled": true
+		},
+		{
+			"Name": "TempoSensors",
+			"Enabled": true
+		},
+		{
+			"Name": "Carla",
+			"Enabled": true
+		}
+	]
+}
