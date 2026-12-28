@@ -283,7 +283,8 @@ void FTempoServer::Initialize()
 	if (!Server.Get())
 	{
 		HandleServerStartFailure(FString::Printf(
-			TEXT("could not bind %s. Another process is most likely already listening there."), *Endpoint.Target));
+			TEXT("could not bind %s. Another process is most likely already listening there.%s"), *Endpoint.Target,
+			bUnixSocket ? TEXT("") : TEXT(" Pass -ServerPort=<port> to use another port.")));
 		return;
 	}
 

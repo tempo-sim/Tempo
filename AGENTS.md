@@ -44,6 +44,7 @@ Each top-level `Tempo*` directory is an Unreal plugin (`<Name>/<Name>.uplugin`,
 | **TempoPCG** | Custom Procedural Content Generation nodes (runtime grass LOD, debris scatter). | TempoCore |
 | **TempoROS** | Native ROS 2 (rclcpp) embedded in Unreal — no external bridge process. Fetches a large ROS tree under `Source/ThirdParty/rclcpp`. Custom `.msg`/`.srv` codegen. **Not in this repo** — a separate repository ([tempo-sim/TempoROS](https://github.com/tempo-sim/TempoROS)) added to the host project's `Plugins/` beside Tempo. Ordinary plugin there: enabled by default. Only `main` is guaranteed against Tempo `main`. | — |
 | **TempoROSBridge** | Maps Tempo gRPC services ↔ ROS topics/services. One submodule per domain (Core/Sensors/Movement/Geographic). *Opt-in: `EnabledByDefault: false`, so a project that ignores it never builds it — and its `TempoROS` reference is never resolved, which is why Tempo can ship it with TempoROS absent.* | TempoROS (supplied by the host project) + the bridged plugin |
+| **TempoCarlaBridge** | Tempo's cameras and lidar as CARLA sensors, for unmodified CARLA clients: a low-friction way for a CARLA project to add Tempo. *Opt-in, as TempoROSBridge is, and for the same reason: its `Carla` reference is only in a CARLA project.* Nothing here or in CI builds it. | TempoSensors + Carla (supplied by the host project) |
 
 `External/` holds **vendored / forked Epic plugins**: `Traffic` (MassTraffic sample),
 `ZoneGraph`, `RuleProcessor` (PointCloud). Treat these as third-party — they have their own
@@ -392,6 +393,7 @@ gRPC. Functional/rendering/agents/ROS layers are still not built.
 |---|---|---|
 | Unit/handedness conversion | `TempoCore/.../Tests/TempoConversionTest.cpp` | `QuantityConverter` factors, vector/rotator/quat handedness, round trips |
 | Camera/lidar lens math | `TempoSensors/.../Tests/TempoLensModelsTest.cpp` | factory, Brown-Conrady/Rational/Kannala-Brandt/Equidistant/Double-Sphere distort↔undistort round trips, focal-length math, KB physical-branch domain + tile-aim determinism |
+| CARLA depth encoding, lidar sweeps and effects | `TempoCarlaBridge/.../Tests/TempoCarlaConversionsTest.cpp` | only built in a CARLA project |
 | Kinematic motion models | `TempoMovement/.../Tests/TempoKinematicsTest.cpp` | bicycle & unicycle forward (`SimulateMotion`) + inverse (`ComputeNormalizedSteeringForYawRate`) models, saturation, forward/inverse round trip, off-origin `RotationCenter` pivoting |
 
 **Convention for testing UObject components** (see `TempoKinematicsTest.cpp`): a const method
@@ -570,7 +572,13 @@ matrix entry.
 
 - New capability over the API → §3, copy an existing `*ServiceSubsystem`.
 - Sensor work → `TempoSensors/Source/TempoSensors/{Public,Private}` (`TempoCamera`,
-  `TempoTiledSceneCaptureComponent`, `TempoLensModels`, `TempoSensorInterface`).
+  `TempoTiledSceneCaptureComponent`, `TempoLensModels`, `TempoSensorInterface`). Sensors take requests and
+  answer with measurements in plain C++ (`TempoMeasurements.h`); `TempoSensorsProtoMeasurements` turns the
+  gRPC messages to and from those. A new measurement is a native type first, then its conversion.
+- CARLA → `TempoCarlaBridge` and `docs/plugins/tempo-carla-bridge.md`. Sensors derive from the CARLA
+  sensor they stand in for, since CARLA picks a message's type by C++ class from a list fixed at compile
+  time, and override only what CARLA exports (`CARLA_API`); `Scripts/PatchCarla.sh` exports the one thing it
+  doesn't.
 - Build/deps → `Scripts/`, `*.Build.cs`.
 - Client examples → `ExampleClients/`. `ExampleClients/Python/tempo_rerun` holds the shared Rerun
   plumbing (stream pump, loggers with recording taps, layout); `RerunPlayground` and `CitySampleAV`

@@ -104,7 +104,7 @@ LogTempoCore: Display: Tempo gRPC server listening on 0.0.0.0:10001
 If the server never came up, the log says why:
 
 ```text
-LogTempoCore: Error: Could not start Tempo gRPC server: could not bind 0.0.0.0:10001. Another process is most likely already listening there.
+LogTempoCore: Error: Could not start Tempo gRPC server: could not bind 0.0.0.0:10001. Another process is most likely already listening there. Pass -ServerPort=<port> to use another port.
 ```
 
 Something else already holds the port — often another Tempo instance. Give one of them a different
