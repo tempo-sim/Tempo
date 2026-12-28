@@ -103,7 +103,7 @@ private:
 struct FProtoColorImage final : TProtoMeasurement<FTempoColorImage, TempoSensors::ColorImage>
 {
 protected:
-	virtual uint8* AllocateData(int64 NumBytes) override { return Resize(*Proto.mutable_data(), NumBytes); }
+	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_data(), InNumBytes); }
 	virtual void Fill() const override
 	{
 		Proto.set_width_px(Width);
@@ -115,7 +115,7 @@ protected:
 struct FProtoDepthImage final : TProtoMeasurement<FTempoDepthImage, TempoSensors::DepthImage>
 {
 protected:
-	virtual uint8* AllocateData(int64 NumBytes) override { return Resize(*Proto.mutable_depths_m(), NumBytes); }
+	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_depths_m(), InNumBytes); }
 	virtual void Fill() const override
 	{
 		Proto.set_width_px(Width);
@@ -126,7 +126,7 @@ protected:
 struct FProtoLabelImage final : TProtoMeasurement<FTempoLabelImage, TempoSensors::LabelImage>
 {
 protected:
-	virtual uint8* AllocateData(int64 NumBytes) override { return Resize(*Proto.mutable_data(), NumBytes); }
+	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_data(), InNumBytes); }
 	virtual void Fill() const override
 	{
 		Proto.set_width_px(Width);
