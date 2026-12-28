@@ -133,14 +133,14 @@ uint32 FTempoReadbackWatcher::Run()
 		const FWatched Next = Pending[0];
 		const TSharedPtr<FTextureRead> Read = Next.Read.Pin();
 		Pending.RemoveAt(0);
-		// Dropped by its queue, or read by one of the render thread's polls already.
-		if (!Read || Read->State != FTextureRead::State::EAwaitingRender)
+		// Dropped by its queue.
+		if (!Read)
 		{
 			continue;
 		}
 		// A fence that signalled before the first Poll() gives no measurement: its time includes however
 		// long the read queued behind the one before it.
-		if (!Read->RenderFence->Poll())
+		if (Read->State == FTextureRead::State::EAwaitingRender && !Read->RenderFence->Poll())
 		{
 			if (Estimates.Num() > MaxEstimates)
 			{
@@ -179,8 +179,12 @@ uint32 FTempoReadbackWatcher::Run()
 				Estimate.Measured(WaitEnd - Next.WatchedAt);
 			}
 		}
+		// One of the render thread's polls may have read it first. The decode is still launched from here:
+		// a lidar's render thread poll launches none, so the read would wait for the game thread's next
+		// send. Launching is a no-op for a read whose decode has been launched already.
 		Read->Read();
-		if (Read->State == FTextureRead::State::EReadComplete && Read->OnReadCompleteOffRenderThread)
+		Read->BlockUntilReadComplete();
+		if (Read->OnReadCompleteOffRenderThread)
 		{
 			Read->OnReadCompleteOffRenderThread(Read.ToSharedRef());
 		}
