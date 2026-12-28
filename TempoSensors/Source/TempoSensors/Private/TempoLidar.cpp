@@ -198,10 +198,16 @@ TOptional<TFuture<void>> UTempoLidar::SendMeasurements()
 		FramesWithoutMaterials = 0;
 		SetDepthOnly(false);
 	}
-	else if (bHadRequests && LastFrameWithoutMaterials != GFrameCounter)
+	else if (bHadRequests)
 	{
-		LastFrameWithoutMaterials = GFrameCounter;
-		if (++FramesWithoutMaterials >= MaterialsOffDebounceFrames)
+		if (LastFrameWithoutMaterials != GFrameCounter)
+		{
+			LastFrameWithoutMaterials = GFrameCounter;
+			++FramesWithoutMaterials;
+		}
+		// Switching drops the reads in flight, and a client that waits for each step's sweep would wait
+		// forever for one of those. So switch only with none, or else at a later call, in any frame.
+		if (FramesWithoutMaterials >= MaterialsOffDebounceFrames && TextureReadQueue.Num() == 0)
 		{
 			SetDepthOnly(true);
 		}
