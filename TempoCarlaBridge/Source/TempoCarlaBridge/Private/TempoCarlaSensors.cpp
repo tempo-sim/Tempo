@@ -201,7 +201,6 @@ void ATempoCarlaDepthCamera::PostPhysTick(UWorld* World, ELevelTick TickType, fl
 
 	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FDepthImageRequest(), [this](const FTempoDepthImage& Image, const FSensorCaptureContext& Context)
 	{
-		TArray<FColor> Pixels;
 		TempoCarlaBridge::EncodeDepthImage(Image.GetDepths(), Image.Width, Image.Height, Pixels);
 		SendDataToClient(static_cast<ADepthCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
 	});
@@ -260,7 +259,6 @@ void ATempoCarlaSemanticSegmentationCamera::PostPhysTick(UWorld* World, ELevelTi
 	RequestFrom(GetCameraToShare(*this, *TempoCamera), *this, Receiver, FLabelImageRequest(),
 		[this, ClassOfLabel = Bridge->GetClassOfLabel()](const FTempoLabelImage& Image, const FSensorCaptureContext& Context)
 	{
-		TArray<FColor> Pixels;
 		TempoCarlaBridge::EncodeLabelImage(Image.GetData(), Image.Width, Image.Height, ClassOfLabel, Pixels);
 		SendDataToClient(static_cast<ASemanticSegmentationCamera&>(*this), TArrayView<const FColor>(Pixels), Context);
 	});

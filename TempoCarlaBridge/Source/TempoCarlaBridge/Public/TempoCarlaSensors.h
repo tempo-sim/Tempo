@@ -70,6 +70,9 @@ protected:
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
 
 	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+
+	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
+	TArray<FColor> Pixels;
 };
 
 // sensor.camera.tempo_depth
@@ -92,6 +95,9 @@ protected:
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
 
 	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+
+	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
+	TArray<FColor> Pixels;
 };
 
 // sensor.camera.tempo_semantic_segmentation
@@ -114,6 +120,9 @@ protected:
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
 
 	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+
+	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
+	TArray<FColor> Pixels;
 };
 
 // sensor.lidar.tempo
