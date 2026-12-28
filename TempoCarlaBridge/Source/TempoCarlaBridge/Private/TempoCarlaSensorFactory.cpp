@@ -5,6 +5,7 @@
 #include "TempoCarlaSensors.h"
 #include "TempoCarlaBridgeSettings.h"
 
+#include "TempoCarlaMacros.h"
 #include "Carla/Sensor/SensorFactory.h"
 
 #include "Engine/World.h"
