@@ -371,6 +371,10 @@ namespace
 		{
 			return TEXT("their resolution fractions differ");
 		}
+		if (!PrimaryPrepared.bColorNeeded || !Prepared.bColorNeeded)
+		{
+			return TEXT("one of them renders without color");
+		}
 		if (!ShowFlagsMatch(Primary->ShowFlags, Camera->ShowFlags))
 		{
 			return TEXT("their show flags differ");

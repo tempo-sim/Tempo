@@ -117,6 +117,9 @@ struct FTextureRead : public TSharedFromThis<FTextureRead>
 
 	void TEMPOSENSORS_API ExtractMeasurementHeader(float TransmissionTime, TempoSensors::MeasurementHeader* MeasurementHeaderOut) const;
 
+	// Whether the capture rendered lit color. Without it color requests stay pending for the next read that has it.
+	bool bColorRendered = true;
+
 	FIntPoint ImageSize;
 	int32 SequenceId;
 	double CaptureTime;

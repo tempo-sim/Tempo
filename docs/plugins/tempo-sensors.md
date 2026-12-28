@@ -20,7 +20,8 @@ API at whatever rate you configure.
   depth, and 2D bounding boxes all come out of a single capture per camera per frame; depth is
   bit-packed into the alpha channel of an HDR atlas via the `M_TempoCamera_Distort_WithDepth`
   material and unpacked on the GPU. Depth disables itself automatically when no client is
-  requesting it, saving about half the readback bandwidth.
+  requesting it, saving about half the readback bandwidth. While no client is requesting color or
+  video, the capture renders without lighting (`Tempo.Camera.SkipUnrequestedColor`).
 - **Tiled rendering for wide-FOV / fisheye cameras.** Pinhole, Brown-Conrady, and rational-radial
   models render in a single perspective pass. Kannala-Brandt and Double Sphere fisheye models
   split into 1, 2, or 4 perspective tiles when the FOV crosses 120° (per axis), with tile

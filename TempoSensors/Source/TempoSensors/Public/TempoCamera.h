@@ -360,6 +360,8 @@ struct FTempoCameraPreparedCapture
 	bool bSingleTileFastPath = false;
 	bool bAnyTileNeedsRewarp = false;
 	bool bLabelsNeeded = false;
+	// Whether anything will read the color; without it the capture renders unlit.
+	bool bColorNeeded = true;
 };
 
 UCLASS(Blueprintable, BlueprintType, ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
@@ -626,6 +628,10 @@ protected:
 	// response and its next request.
 	uint64 LastLabelRequestFrame = 0;
 	static constexpr int32 LabelOffDebounceFrames = 30;
+
+	// The engine frame of the last color or video request: the same allowance, for the lit color.
+	uint64 LastColorRequestFrame = 0;
+	bool bWasColorNeeded = true;
 
 	// The minimum depth this camera can measure (if depth is enabled). Will be set to the global near clip plane.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Tempo")
