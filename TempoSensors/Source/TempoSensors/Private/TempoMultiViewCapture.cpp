@@ -863,10 +863,12 @@ void SetLumenSceneOwner(FSceneViewStateInterface* ViewState, FSceneViewStateInte
 
 FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix)
 {
-	// clip.x = x * M00 + z * M20 and clip.w = z, so x / z = (clip.x / clip.w - M20) / M00.
+	// clip.x = x * M00 + y * M10 + z * M20, clip.y = y * M11 + z * M21 and clip.w = z. At the center
+	// clip.x and clip.y are zero, which gives y / z and then x / z.
+	const double CenterY = -ProjectionMatrix.M[2][1] / ProjectionMatrix.M[1][1];
 	return FVector2f(
-		static_cast<float>(-ProjectionMatrix.M[2][0] / ProjectionMatrix.M[0][0]),
-		static_cast<float>(-ProjectionMatrix.M[2][1] / ProjectionMatrix.M[1][1]));
+		static_cast<float>(-(ProjectionMatrix.M[2][0] + CenterY * ProjectionMatrix.M[1][0]) / ProjectionMatrix.M[0][0]),
+		static_cast<float>(CenterY));
 }
 
 void SkipCustomDepthPass(FSceneView& View)

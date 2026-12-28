@@ -145,6 +145,19 @@ hot-reconfigurable:
     pixel's footprint down to `SizeXY`. Useful when distortion concentrates pixels in a small angular region
     (wide fisheye) and 1:1 sampling looks pixelated. Atlas memory grows by K².
 
+    The factor each tile needs for one render pixel per output pixel is logged by
+    `Log LogTempoSensors Verbose`.
+
+`bOptimizeTileFrustums` (default on)
+
+:   Shapes the frustum of each tile of a multi-tile fisheye camera to what the tile shows, so the most
+    sparsely sampled part of the image is as sharp at a smaller `UpsamplingFactor` (which it does not
+    change for you). Two tiles are turned and rolled; four are also skewed. Disable it if lighting,
+    shadows or ambient occlusion look wrong in a four-tile camera, or change across its seams: some
+    engine effects assume a frustum with upright sides. Distance field AO can shade a few objects
+    wrongly, SSAO comes out slightly dark, and screen space GI and indirect capsule shadows are
+    untested. Also disable it to compare with images captured before this setting existed.
+
 `RateHz`
 
 :   Capture rate.

@@ -186,7 +186,8 @@ namespace
 		const auto ToRenderPixels = [&](double U, double V, FVector2D& OutRender)
 		{
 			FVector2D Render;
-			if (!Model.TryOutputToRender((U - OutputCenter.X) / Config.FOutput, (V - OutputCenter.Y) / Config.FOutput, Render))
+			if (!Model.TryOutputToRender((U - OutputCenter.X) / Config.FOutput, (V - OutputCenter.Y) / Config.FOutput, Render)
+				|| !Config.RenderPointToFrustum(Render, Render))
 			{
 				return false;
 			}
@@ -832,6 +833,7 @@ bool UTempoCamera::HasDetectedParameterChange() const
 		|| LensParameters != LensParameters_Internal
 		|| FeatherPixels != FeatherPixels_Internal
 		|| UpsamplingFactor != UpsamplingFactor_Internal
+		|| bOptimizeTileFrustums != bOptimizeTileFrustums_Internal
 		|| bAutoTextureFilterType != bAutoTextureFilterType_Internal
 		|| TextureFilterType != TextureFilterType_Internal;
 }
@@ -931,6 +933,7 @@ void UTempoCamera::UpdateInternalMirrors()
 	SizeXY_Internal = SizeXY;
 	FeatherPixels_Internal = FeatherPixels;
 	UpsamplingFactor_Internal = UpsamplingFactor;
+	bOptimizeTileFrustums_Internal = bOptimizeTileFrustums;
 	bAutoTextureFilterType_Internal = bAutoTextureFilterType;
 	TextureFilterType_Internal = TextureFilterType;
 }
@@ -1984,7 +1987,7 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 
 		// Tile world rotation = camera world rotation * tile relative rotation; the view matrix is
 		// the inverse of that quat, followed by the capture-view axis swap.
-		const FQuat TileWorldRotation = CameraWorldRotation * Tile.RelativeRotation.Quaternion();
+		const FQuat TileWorldRotation = CameraWorldRotation * Tile.RelativeRotation.Quaternion() * Tile.FitRotation;
 		FMatrix ViewRotationMatrix = FQuatRotationMatrix(TileWorldRotation.Inverse()) * ViewAxisSwap;
 
 		// Off-axis perspective projection. The frustum bounds come from the tile's
@@ -2017,7 +2020,8 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 		ProjectionMatrix.M[0][1] = 0.0f;
 		ProjectionMatrix.M[0][2] = 0.0f;
 		ProjectionMatrix.M[0][3] = 0.0f;
-		ProjectionMatrix.M[1][0] = 0.0f;
+		// The horizontal bounds measure tan_x + Skew * tan_y (down), and view space Y points up.
+		ProjectionMatrix.M[1][0] = static_cast<float>(-Sx * Tile.Skew);
 		ProjectionMatrix.M[1][1] = static_cast<float>(Sy);
 		ProjectionMatrix.M[1][2] = 0.0f;
 		ProjectionMatrix.M[1][3] = 0.0f;
@@ -2543,7 +2547,7 @@ void UTempoCamera::DeactivateTile(FTempoCameraTile& Tile)
 	Tile.bCameraCut = false;
 }
 
-void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
+void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile, ETempoTileFrustumFit FrustumFit)
 {
 	if (Tile.TileOutputSizeXY.X <= 0 || Tile.TileOutputSizeXY.Y <= 0)
 	{
@@ -2563,7 +2567,8 @@ void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
 	// their per-tile distortion map stays centered on the tile (centered principal point here).
 	const FVector2D PrincipalPoint = LensParameters.IsSingleCapture() ? LensParameters.GetClampedPrincipalPoint() : FVector2D::ZeroVector;
 
-	const FDistortionRenderConfig Config = Model->ComputeRenderConfig(Tile.TileOutputSizeXY, Tile.OutputFocalLength, PrincipalPoint);
+	FDistortionRenderConfig Config = Model->ComputeRenderConfig(Tile.TileOutputSizeXY, Tile.OutputFocalLength, PrincipalPoint);
+	FitTileFrustum(*Model, Tile.TileOutputSizeXY, FrustumFit, Config);
 
 	Tile.FOVAngle = Config.RenderFOVAngle;
 	Tile.SizeXY = Config.RenderSizeXY;
@@ -2571,14 +2576,15 @@ void UTempoCamera::InitTileDistortionMap(FTempoCameraTile& Tile)
 	Tile.TanRight = Config.TanRight;
 	Tile.TanTop = Config.TanTop;
 	Tile.TanBottom = Config.TanBottom;
+	Tile.FitRotation = Config.GetRenderRotationUE();
+	Tile.Skew = Config.Skew;
 
 	// CreateOrResizeDistortionMapTexture overwrites Tile.DistortionMap — retire the previous one
 	// first so in-flight render commands don't see it marked-for-GC.
 	RetireDistortionMap(Tile.DistortionMap);
 	Tile.DistortionMap = nullptr;
 	UTempoSceneCaptureComponent2D::CreateOrResizeDistortionMapTexture(Tile.DistortionMap, Tile.TileOutputSizeXY);
-	UTempoSceneCaptureComponent2D::FillDistortionMap(Tile.DistortionMap, *Model, Tile.TileOutputSizeXY, Config.FOutput,
-		Config.RenderSizeXY, Config.TanLeft, Config.TanRight, Config.TanTop, Config.TanBottom, PrincipalPoint);
+	UTempoSceneCaptureComponent2D::FillDistortionMap(Tile.DistortionMap, *Model, Tile.TileOutputSizeXY, Config, PrincipalPoint);
 	UTempoSceneCaptureComponent2D::ApplyDistortionMapToMaterial(Tile.PostProcessMaterialInstance, Tile.DistortionMap);
 
 	LogTileSamplingDensity(Tile, *Model, Config, PrincipalPoint);
@@ -2598,13 +2604,13 @@ void UTempoCamera::LogTileSamplingDensity(const FTempoCameraTile& Tile, const FL
 	const FTileSamplingDensity Density = MeasureTileSamplingDensity(Model, Config, Tile.TileOutputSizeXY, PrincipalPoint, ImageCenterInTile);
 	const FVector2D MaxPixel = Density.MaxRequiredKPixel + FVector2D(CoveredOrigin);
 
-	UE_LOG(LogTempoSensors, Verbose, TEXT("Sampling density owner: %s camera: %s tile: %d output: %dx%d (%.1fx%.1f deg render FOV) UpsamplingFactor: %.2f. ")
+	UE_LOG(LogTempoSensors, Verbose, TEXT("Sampling density owner: %s camera: %s tile: %d output: %dx%d (%.1fx%.1f deg render FOV, skew %.3f) UpsamplingFactor: %.2f. ")
 		TEXT("UpsamplingFactor needed: p%.0f %.2f, max %.2f at image pixel (%.0f, %.0f), image center %.2f, least demanding pixel %.2f. ")
 		TEXT("Oversampling at 1x: p%.0f %.2f, max %.2f"),
 		*GetOwnerName(), *GetSensorName(), static_cast<int32>(&Tile - Tiles), Tile.TileOutputSizeXY.X, Tile.TileOutputSizeXY.Y,
 		FMath::RadiansToDegrees(FMath::Atan(Config.TanRight) - FMath::Atan(Config.TanLeft)),
 		FMath::RadiansToDegrees(FMath::Atan(Config.TanBottom) - FMath::Atan(Config.TanTop)),
-		UpsamplingFactor, SamplingDensityPercentile * 100.0, Density.PercentileRequiredK, Density.MaxRequiredK, MaxPixel.X, MaxPixel.Y,
+		Config.Skew, UpsamplingFactor, SamplingDensityPercentile * 100.0, Density.PercentileRequiredK, Density.MaxRequiredK, MaxPixel.X, MaxPixel.Y,
 		Density.ImageCenterRequiredK, Density.MinRequiredK, SamplingDensityPercentile * 100.0, Density.PercentileOversample, Density.MaxOversample);
 }
 
@@ -2627,6 +2633,7 @@ void UTempoCamera::ApplyTileMaterialParams(FTempoCameraTile& Tile)
 	Tile.PostProcessMaterialInstance->SetScalarParameterValue(TEXT("TanRight"), Tile.TanRight);
 	Tile.PostProcessMaterialInstance->SetScalarParameterValue(TEXT("TanTop"), Tile.TanTop);
 	Tile.PostProcessMaterialInstance->SetScalarParameterValue(TEXT("TanBottom"), Tile.TanBottom);
+	Tile.PostProcessMaterialInstance->SetScalarParameterValue(TEXT("TanSkew"), Tile.Skew);
 	Tile.PostProcessMaterialInstance->SetScalarParameterValue(TEXT("FilterType"), static_cast<float>(GetEffectiveTextureFilterType()));
 }
 
@@ -3102,7 +3109,7 @@ void UTempoCamera::EnqueueExposureMeter()
 		SharedExposureBias, World->GetTimeSeconds(), Settings);
 }
 
-void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, bool bActivate)
+void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, double PitchOffset, double FOutput, const FIntPoint& TileSizeXY, const FIntPoint& TileDestOffset, const FIntPoint& CoveredOffset, const FIntPoint& OwnedOffset, const FIntPoint& OwnedSize, double AxisShiftXRd, double AxisShiftYRd, ETempoTileFrustumFit FrustumFit, bool bActivate)
 {
 	if (!bActivate)
 	{
@@ -3127,7 +3134,7 @@ void UTempoCamera::ConfigureTile(FTempoCameraTile& Tile, double YawOffset, doubl
 
 	AllocateTileViewState(Tile);
 	SetTileDepthEnabled(Tile, bDepthEnabled);
-	InitTileDistortionMap(Tile);
+	InitTileDistortionMap(Tile, FrustumFit);
 	ApplyTilePostProcess(Tile);
 
 	// First frame with fresh view state must force a camera cut so TAA doesn't sample uninitialized
@@ -3147,7 +3154,7 @@ void UTempoCamera::SyncTiles()
 
 	auto Deactivate = [this](FTempoCameraTile& Tile)
 	{
-		ConfigureTile(Tile, 0, 0, 0, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, 0.0, 0.0, /*bActivate=*/ false);
+		ConfigureTile(Tile, 0, 0, 0, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, 0.0, 0.0, ETempoTileFrustumFit::Bounding, /*bActivate=*/ false);
 	};
 
 	// Build a "no-rotation" model used purely for full-image geometry queries (FOutput,
@@ -3160,7 +3167,7 @@ void UTempoCamera::SyncTiles()
 	{
 		// Single capture: use TL, deactivate others. No seams, no feather. Radial models are
 		// symmetric around the optical axis — no re-aim shift.
-		ConfigureTile(TL, 0.0, 0.0, FOutput, SizeXY, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, SizeXY, 0.0, 0.0, /*bActivate=*/ true);
+		ConfigureTile(TL, 0.0, 0.0, FOutput, SizeXY, FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue, SizeXY, 0.0, 0.0, ETempoTileFrustumFit::Bounding, /*bActivate=*/ true);
 		Deactivate(TR);
 		Deactivate(BL);
 		Deactivate(BR);
@@ -3178,6 +3185,7 @@ void UTempoCamera::SyncTiles()
 			LensParameters.GetClampedPrincipalPoint(), FeatherPixels, bSplitHorizontal, bSplitVertical, AtlasSize);
 		UE_LOG(LogTempoSensors, Verbose, TEXT("Tile layout owner: %s camera: %s tiles: %d atlas: %dx%d"),
 			*GetOwnerName(), *GetSensorName(), Layouts.Num(), AtlasSize.X, AtlasSize.Y);
+		const ETempoTileFrustumFit FrustumFit = GetTileFrustumFit(bOptimizeTileFrustums, Layouts.Num());
 		for (int32 I = 0; I < UE_ARRAY_COUNT(Tiles); ++I)
 		{
 			if (!Layouts.IsValidIndex(I))
@@ -3187,7 +3195,7 @@ void UTempoCamera::SyncTiles()
 			}
 			const FFisheyeTileLayout& Layout = Layouts[I];
 			ConfigureTile(Tiles[I], Layout.Aim.YawDeg, Layout.Aim.PitchDeg, FOutput, Layout.CoveredSizeXY, Layout.AtlasOffset, Layout.CoveredOffset,
-				Layout.OwnedOffset, Layout.OwnedSize, Layout.Aim.AxisShiftXRd, Layout.Aim.AxisShiftYRd, /*bActivate=*/ true);
+				Layout.OwnedOffset, Layout.OwnedSize, Layout.Aim.AxisShiftXRd, Layout.Aim.AxisShiftYRd, FrustumFit, /*bActivate=*/ true);
 		}
 	}
 

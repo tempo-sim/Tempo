@@ -683,4 +683,156 @@ bool FTempoLensSolveFOVTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoLensTileFrustumFitTest,
+	"Tempo.Sensors.LensModels.TileFrustumFit", TempoLensTestFlags)
+bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
+{
+	auto Near = [this](const TCHAR* What, double A, double B, double Tol = LensTol)
+	{
+		TestNearlyEqual(What, A, B, Tol);
+	};
+
+	struct FCase
+	{
+		const TCHAR* Name;
+		ETempoLensModel Model;
+		FIntPoint SizeXY;
+		double FOV;
+		FVector2D PrincipalPoint;
+		bool bSplitVertical;
+		// UpsamplingFactor needed relative to the unfitted frustum.
+		double MaxRatio;
+		float Alpha = 0.55f;
+	};
+	TestTrue(TEXT("One tile is not fitted"), GetTileFrustumFit(true, 1) == ETempoTileFrustumFit::Bounding);
+	TestTrue(TEXT("Two tiles are aimed"), GetTileFrustumFit(true, 2) == ETempoTileFrustumFit::Aimed);
+	TestTrue(TEXT("Four tiles are skewed"), GetTileFrustumFit(true, 4) == ETempoTileFrustumFit::Skewed);
+	TestTrue(TEXT("Two tiles can opt out"), GetTileFrustumFit(false, 2) == ETempoTileFrustumFit::Bounding);
+	TestTrue(TEXT("Four tiles can opt out"), GetTileFrustumFit(false, 4) == ETempoTileFrustumFit::Bounding);
+
+	const FCase Cases[] = {
+		{TEXT("KB 160"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.93},
+		{TEXT("KB 180 wide"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, false, 0.89},
+		{TEXT("KB 180 1920x1200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1200), 180.0, FVector2D::ZeroVector, false, 0.90},
+		{TEXT("KB 180"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.84},
+		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, true, 0.85},
+		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), true, 0.92},
+		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, true, 0.84},
+		// The lens is undefined at the image's corners.
+		{TEXT("DS 180 clipped"), ETempoLensModel::DoubleSphere, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.5, 0.6f},
+		{TEXT("DS 160 clipped"), ETempoLensModel::DoubleSphere, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.5, 0.7f},
+	};
+
+	// The UpsamplingFactor a tile needs, measured on output pixels the fit did not sample.
+	const auto RequiredUpsampling = [](const FLensModel& Model, const FDistortionRenderConfig& Config, const FIntPoint& Size)
+	{
+		double Required = 0.0;
+		const auto ToRenderPixels = [&](double X, double Y)
+		{
+			FVector2D Point;
+			if (!Model.TryOutputToRender((X - 0.5 * Size.X) / Config.FOutput, (Y - 0.5 * Size.Y) / Config.FOutput, Point)
+				|| !Config.RenderPointToFrustum(Point, Point))
+			{
+				return FVector2D(NAN, NAN);
+			}
+			return Point * FVector2D(Size.X / (Config.TanRight - Config.TanLeft), Size.Y / (Config.TanBottom - Config.TanTop));
+		};
+		for (int32 J = 0; J <= 40; ++J)
+		{
+			for (int32 I = 0; I <= 40; ++I)
+			{
+				const double X = 0.5 + (Size.X - 1.0) * I / 40;
+				const double Y = 0.5 + (Size.Y - 1.0) * J / 40;
+				const FVector2D PerX = ToRenderPixels(X + 0.5, Y) - ToRenderPixels(X - 0.5, Y);
+				const FVector2D PerY = ToRenderPixels(X, Y + 0.5) - ToRenderPixels(X, Y - 0.5);
+				const double Sum = PerX.SizeSquared() + PerY.SizeSquared();
+				const double Det = FVector2D::CrossProduct(PerX, PerY);
+				if (FMath::IsFinite(Sum))
+				{
+					Required = FMath::Max(Required, 1.0 / FMath::Sqrt(0.5 * (Sum - FMath::Sqrt(FMath::Max(0.0, Sum * Sum - 4.0 * Det * Det)))));
+				}
+			}
+		}
+		return Required;
+	};
+
+	for (const FCase& Case : Cases)
+	{
+		FTempoLensParameters Params;
+		Params.LensModel = Case.Model;
+		Params.Xi = -0.2f;
+		Params.Alpha = Case.Alpha;
+		Params.PrincipalPoint = Case.PrincipalPoint;
+		const TUniquePtr<FLensModel> FullModel = CreateLensModel(Params, 0.0, 0.0);
+		const double FOutput = FullModel->ComputeFOutputForFullImage(Case.SizeXY, Case.FOV);
+		FIntPoint AtlasSize;
+		const TArray<FFisheyeTileLayout> Layouts = ComputeFisheyeTileLayouts(*FullModel, FOutput, Case.SizeXY, Case.PrincipalPoint, 16,
+			/*bSplitHorizontal=*/ true, Case.bSplitVertical, AtlasSize);
+
+		double UnfittedRequired = 0.0;
+		double FittedRequired = 0.0;
+		TArray<double> Skews;
+		for (const FFisheyeTileLayout& Layout : Layouts)
+		{
+			const FFisheyeTileAim& Aim = Layout.Aim;
+			const TUniquePtr<FLensModel> Model = CreateLensModel(Params, Aim.YawDeg, Aim.PitchDeg, Aim.AxisShiftXRd, Aim.AxisShiftYRd);
+			const FIntPoint Size = Layout.CoveredSizeXY;
+			FDistortionRenderConfig Config = Model->ComputeRenderConfig(Size, FOutput, FVector2D::ZeroVector);
+			UnfittedRequired = FMath::Max(UnfittedRequired, RequiredUpsampling(*Model, Config, Size));
+			const FString Name = Case.Name;
+			const FDistortionRenderConfig Unfitted = Config;
+			TestFalse(*(Name + TEXT(" can be left alone")), FitTileFrustum(*Model, Size, GetTileFrustumFit(false, Layouts.Num()), Config));
+			TestTrue(*(Name + TEXT(" is left alone")), Config.RenderRotation == Unfitted.RenderRotation && Config.Skew == 0.0
+				&& Config.TanLeft == Unfitted.TanLeft && Config.TanRight == Unfitted.TanRight
+				&& Config.TanTop == Unfitted.TanTop && Config.TanBottom == Unfitted.TanBottom);
+			TestTrue(*(Name + TEXT(" is fitted")), FitTileFrustum(*Model, Size, GetTileFrustumFit(true, Layouts.Num()), Config));
+			FittedRequired = FMath::Max(FittedRequired, RequiredUpsampling(*Model, Config, Size));
+			Skews.Add(Config.Skew);
+
+			// The frustum holds every output pixel.
+			double Outside = 0.0;
+			for (int32 J = 0; J <= 100; ++J)
+			{
+				for (int32 I = 0; I <= 100; ++I)
+				{
+					const FVector2D Output = FVector2D((I / 100.0 - 0.5) * Size.X, (J / 100.0 - 0.5) * Size.Y) / FOutput;
+					FVector2D Point;
+					if (!Model->TryOutputToRender(Output.X, Output.Y, Point))
+					{
+						continue;
+					}
+					const FVector AimRay(Point.X, Point.Y, 1.0);
+					TestTrue(*(Name + TEXT(" sees every pixel")), Config.RenderPointToFrustum(Point, Point));
+					Outside = FMath::Max(Outside, FMath::Max(
+						FMath::Max(Config.TanLeft - Point.X, Point.X - Config.TanRight) / (Config.TanRight - Config.TanLeft),
+						FMath::Max(Config.TanTop - Point.Y, Point.Y - Config.TanBottom) / (Config.TanBottom - Config.TanTop)));
+
+					// The camera turned in Unreal's axes sees the same ray.
+					const FVector RayUE = Config.GetRenderRotationUE().UnrotateVector(FVector(AimRay.Z, AimRay.X, -AimRay.Y));
+					Near(*(Name + TEXT(" Unreal rotation, vertical")), -RayUE.Z / RayUE.X, Point.Y, 1e-6);
+					Near(*(Name + TEXT(" Unreal rotation, horizontal")), (RayUE.Y - Config.Skew * RayUE.Z) / RayUE.X, Point.X, 1e-6);
+				}
+			}
+			TestTrue(*FString::Printf(TEXT("%s holds the tile (%f outside)"), *Name, Outside), Outside < 1e-3);
+		}
+		AddInfo(FString::Printf(TEXT("%s needs UpsamplingFactor %.3f unfitted, %.3f fitted"), Case.Name, UnfittedRequired, FittedRequired));
+		TestTrue(*FString::Printf(TEXT("%s needs less upsampling (%.3f of %.3f)"), Case.Name, FittedRequired, UnfittedRequired), FittedRequired < Case.MaxRatio * UnfittedRequired);
+		if (Layouts.Num() == 2)
+		{
+			for (const double Skew : Skews)
+			{
+				Near(*FString::Printf(TEXT("%s stays upright"), Case.Name), Skew, 0.0, 1e-9);
+			}
+		}
+		if (Case.PrincipalPoint.IsZero() && Skews.Num() == 4)
+		{
+			TestTrue(*FString::Printf(TEXT("%s is skewed"), Case.Name), FMath::Abs(Skews[0]) > 0.05);
+			Near(TEXT("Left and right tiles mirror"), Skews[0], -Skews[1], 1e-6);
+			Near(TEXT("Top and bottom tiles mirror"), Skews[0], -Skews[2], 1e-6);
+			Near(TEXT("Opposite tiles match"), Skews[0], Skews[3], 1e-6);
+		}
+	}
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

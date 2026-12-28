@@ -131,6 +131,20 @@ struct TEMPOSENSORS_API FDistortionRenderConfig
 	double TanRight = 1.0;
 	double TanTop = -1.0;
 	double TanBottom = 1.0;
+
+	// Set by FitTileFrustum; identity and zero otherwise. RenderRotation turns the render camera away
+	// from the tile's aim (optical axes: X right, Y down, Z forward). Skew shears the frustum: the
+	// horizontal bounds above, and the render's horizontal UV, measure tan_x + Skew * tan_y instead
+	// of tan_x, so the frustum's left and right sides lean while its top and bottom stay level.
+	FQuat RenderRotation = FQuat::Identity;
+	double Skew = 0.0;
+
+	// Where the lens model's render point (its tangents about the tile's aim) lands in the plane the
+	// bounds above are measured in. Returns false if it is behind the turned camera.
+	bool RenderPointToFrustum(const FVector2D& RenderPoint, FVector2D& OutPoint) const;
+
+	// RenderRotation in Unreal's axes (X forward, Y right, Z up), to apply after the tile's aim.
+	FQuat GetRenderRotationUE() const;
 };
 
 // Base class for distortion models. Given a pixel position in the output (distorted)
@@ -564,6 +578,31 @@ struct FFisheyeTileLayout
 TEMPOSENSORS_API TArray<FFisheyeTileLayout> ComputeFisheyeTileLayouts(const FLensModel& Model, double FOutput,
 	const FIntPoint& SizeXY, const FVector2D& PrincipalPoint, int32 FeatherPixels,
 	bool bSplitHorizontal, bool bSplitVertical, FIntPoint& OutAtlasSize);
+
+// How a tile's frustum is shaped to its content. Internal: users choose with
+// UTempoCamera::bOptimizeTileFrustums.
+enum class ETempoTileFrustumFit : uint8
+{
+	// Aim down the axis of the narrowest cone that holds the tile, with a level, upright frustum.
+	Bounding,
+	// Turn and roll the render camera to where it needs the smallest UpsamplingFactor.
+	Aimed,
+	// As Aimed, and also lean the frustum's left and right sides.
+	Skewed,
+};
+
+// The fit for a camera of NumTiles tiles. Skew gains two tiles next to nothing, and a few engine
+// effects are only approximate in a skewed frustum, so only four tiles use it.
+TEMPOSENSORS_API ETempoTileFrustumFit GetTileFrustumFit(bool bOptimize, int32 NumTiles);
+
+// Reshape a tile's frustum so that it holds the same output pixels at a smaller UpsamplingFactor. Model
+// and Config are the tile's own (Config from Model.ComputeRenderConfig). Searches, deterministically,
+// over what Fit allows for the smallest UpsamplingFactor that gives every output pixel a render pixel
+// in every direction. Mirrored tiles get mirrored frustums. Returns false, leaving Config alone, if Fit
+// is Bounding, if the result is not at least 1% smaller than Config's own, or if part of the tile has
+// no render point to fit to.
+TEMPOSENSORS_API bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY,
+	ETempoTileFrustumFit Fit, FDistortionRenderConfig& Config);
 
 // Factory: construct the distortion model implementation matching the requested parameters.
 // YawDegrees/PitchDegrees are the capture component's relative rotation (UE convention: positive
