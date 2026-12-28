@@ -41,6 +41,59 @@ namespace
 {
 	constexpr double MaxPerspectiveFOVPerCapture = 120.0;
 
+	// The image messages of one decode. Reused, so that a decode writes into memory that is already
+	// sized and mapped, rather than zeroing and page-faulting megabytes of new strings every capture.
+	struct FCameraMessages
+	{
+		TempoSensors::ColorImage Color;
+		TempoSensors::LabelImage Label;
+		TempoSensors::DepthImage Depth;
+		TempoSensors::BoundingBoxes Boxes;
+	};
+
+	// Takes a set of messages from the free ones, or a new set, and gives it back when destroyed. Any thread.
+	class FScopedCameraMessages
+	{
+	public:
+		FScopedCameraMessages()
+		{
+			{
+				FScopeLock Lock(&Mutex());
+				if (!Free().IsEmpty())
+				{
+					Messages = Free().Pop(EAllowShrinking::No);
+				}
+			}
+			if (!Messages)
+			{
+				Messages = MakeUnique<FCameraMessages>();
+			}
+		}
+
+		~FScopedCameraMessages()
+		{
+			FScopeLock Lock(&Mutex());
+			if (Free().Num() < MaxFree)
+			{
+				Free().Add(MoveTemp(Messages));
+			}
+		}
+
+		UE_NONCOPYABLE(FScopedCameraMessages);
+
+		FCameraMessages* operator->() const { return Messages.Get(); }
+
+	private:
+		// Bounds the memory kept once fewer cameras stream. Each set keeps the size of the largest images
+		// it has held: about 16 MB for 1080p color, depth and labels.
+		static constexpr int32 MaxFree = 8;
+		// Never destroyed: a decode may outlive static destruction.
+		static FCriticalSection& Mutex() { static FCriticalSection& Instance = *new FCriticalSection(); return Instance; }
+		static TArray<TUniquePtr<FCameraMessages>>& Free() { static auto& Instance = *new TArray<TUniquePtr<FCameraMessages>>(); return Instance; }
+
+		TUniquePtr<FCameraMessages> Messages;
+	};
+
 	// Bound on the exposure bias the controller may apply, in EV. Wide enough for a physically lit
 	// sun (bias near -20) and a moonless night (bias near +10).
 	constexpr float MaxSharedExposureBias = 24.0f;
@@ -582,10 +635,14 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 	const int32 Height = TextureRead->ImageSize.Y;
 	const PixelType* const Pixels = TextureRead->Image.GetData();
 
-	TempoSensors::ColorImage ColorImage;
-	TempoSensors::LabelImage LabelImage;
-	TempoSensors::DepthImage DepthImage;
-	TempoSensors::BoundingBoxes BoundingBoxesResponse;
+	// Reused messages still hold an earlier image: every field of a requested one is set below, and the
+	// bounding boxes, which are added one by one, are cleared here.
+	const FScopedCameraMessages Messages;
+	TempoSensors::ColorImage& ColorImage = Messages->Color;
+	TempoSensors::LabelImage& LabelImage = Messages->Label;
+	TempoSensors::DepthImage& DepthImage = Messages->Depth;
+	TempoSensors::BoundingBoxes& BoundingBoxesResponse = Messages->Boxes;
+	BoundingBoxesResponse.Clear();
 
 	// Output blobs for each requested type. A null pointer means "not requested", which is what
 	// the decode loop below branches on.
@@ -764,18 +821,33 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraRespond);
-		for (const FColorImageRequest& Request : ColorRequests)
+		// Each response serializes (copies) its whole image, so the kinds go out in parallel. Depth, the
+		// largest, comes first, on this thread.
+		const int32 NumKinds = !ColorRequests.IsEmpty() + !LabelRequests.IsEmpty() + !DepthRequests.IsEmpty();
+		ParallelFor(3, [&](int32 Kind)
 		{
-			Request.ResponseContinuation.ExecuteIfBound(ColorImage, grpc::Status_OK);
-		}
-		for (const FLabelImageRequest& Request : LabelRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(LabelImage, grpc::Status_OK);
-		}
-		for (const FDepthImageRequest& Request : DepthRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(DepthImage, grpc::Status_OK);
-		}
+			if (Kind == 0)
+			{
+				for (const FDepthImageRequest& Request : DepthRequests)
+				{
+					Request.ResponseContinuation.ExecuteIfBound(DepthImage, grpc::Status_OK);
+				}
+			}
+			else if (Kind == 1)
+			{
+				for (const FColorImageRequest& Request : ColorRequests)
+				{
+					Request.ResponseContinuation.ExecuteIfBound(ColorImage, grpc::Status_OK);
+				}
+			}
+			else
+			{
+				for (const FLabelImageRequest& Request : LabelRequests)
+				{
+					Request.ResponseContinuation.ExecuteIfBound(LabelImage, grpc::Status_OK);
+				}
+			}
+		}, NumKinds > 1 ? EParallelForFlags::Unbalanced : EParallelForFlags::ForceSingleThread);
 		for (const FBoundingBoxesRequest& Request : BoundingBoxRequests)
 		{
 			Request.ResponseContinuation.ExecuteIfBound(BoundingBoxesResponse, grpc::Status_OK);
