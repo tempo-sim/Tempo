@@ -570,11 +570,12 @@ protected:
 	// most sparsely sampled part of the image is as sharp at a smaller UpsamplingFactor (which this
 	// does not change). Two tiles are turned and rolled; four are also skewed, so that the sides of
 	// their frustums lean. No effect on single-tile cameras.
-	// Disable it if shadows, lighting or ambient occlusion are missing or wrong in a four-tile camera,
-	// or change across its seams: some engine effects assume a frustum with upright sides, among them
-	// cascaded and capsule shadows, software Lumen tracing and distance field shadows and AO. Also
-	// disable it to compare with images captured before this setting existed. Disabled, each tile
-	// gets a plain upright frustum around its content, which may need a larger UpsamplingFactor.
+	// Disable it if lighting, shadows or ambient occlusion look wrong in a four-tile camera, or change
+	// across its seams: some engine effects assume a frustum with upright sides. Distance field AO can
+	// shade a few objects wrongly, SSAO comes out slightly dark, and screen space GI and indirect
+	// capsule shadows are untested. Also disable it to compare with images captured before this
+	// setting existed. Disabled, each tile gets a plain upright frustum around its content, which may
+	// need a larger UpsamplingFactor.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
 	bool bOptimizeTileFrustums = true;
 

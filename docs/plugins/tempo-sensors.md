@@ -152,11 +152,11 @@ hot-reconfigurable:
 
 :   Shapes the frustum of each tile of a multi-tile fisheye camera to what the tile shows, so the most
     sparsely sampled part of the image is as sharp at a smaller `UpsamplingFactor` (which it does not
-    change for you). Two tiles are turned and rolled; four are also skewed. Disable it if shadows,
-    lighting or ambient occlusion are missing or wrong in a four-tile camera, or change across its
-    seams: some engine effects assume a frustum with upright sides, among them cascaded and capsule
-    shadows, software Lumen tracing and distance field shadows and AO. Also disable it to compare with
-    images captured before this setting existed.
+    change for you). Two tiles are turned and rolled; four are also skewed. Disable it if lighting,
+    shadows or ambient occlusion look wrong in a four-tile camera, or change across its seams: some
+    engine effects assume a frustum with upright sides. Distance field AO can shade a few objects
+    wrongly, SSAO comes out slightly dark, and screen space GI and indirect capsule shadows are
+    untested. Also disable it to compare with images captured before this setting existed.
 
 `RateHz`
 

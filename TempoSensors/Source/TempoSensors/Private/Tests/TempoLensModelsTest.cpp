@@ -702,6 +702,7 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		bool bSplitVertical;
 		// UpsamplingFactor needed relative to the unfitted frustum.
 		double MaxRatio;
+		float Alpha = 0.55f;
 	};
 	TestTrue(TEXT("One tile is not fitted"), GetTileFrustumFit(true, 1) == ETempoTileFrustumFit::Bounding);
 	TestTrue(TEXT("Two tiles are aimed"), GetTileFrustumFit(true, 2) == ETempoTileFrustumFit::Aimed);
@@ -717,6 +718,9 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		{TEXT("KB 200"), ETempoLensModel::KannalaBrandt, FIntPoint(1920, 1080), 200.0, FVector2D::ZeroVector, true, 0.85},
 		{TEXT("KB 180 off-center"), ETempoLensModel::KannalaBrandt, FIntPoint(800, 600), 180.0, FVector2D(0.075, -0.067), true, 0.92},
 		{TEXT("DS 180"), ETempoLensModel::DoubleSphere, FIntPoint(1920, 1080), 180.0, FVector2D::ZeroVector, true, 0.84},
+		// The lens is undefined at the image's corners.
+		{TEXT("DS 180 clipped"), ETempoLensModel::DoubleSphere, FIntPoint(800, 600), 180.0, FVector2D::ZeroVector, true, 0.5, 0.6f},
+		{TEXT("DS 160 clipped"), ETempoLensModel::DoubleSphere, FIntPoint(800, 600), 160.0, FVector2D::ZeroVector, false, 0.5, 0.7f},
 	};
 
 	// The UpsamplingFactor a tile needs, measured on output pixels the fit did not sample.
@@ -726,8 +730,11 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		const auto ToRenderPixels = [&](double X, double Y)
 		{
 			FVector2D Point;
-			Model.TryOutputToRender((X - 0.5 * Size.X) / Config.FOutput, (Y - 0.5 * Size.Y) / Config.FOutput, Point);
-			Config.RenderPointToFrustum(Point, Point);
+			if (!Model.TryOutputToRender((X - 0.5 * Size.X) / Config.FOutput, (Y - 0.5 * Size.Y) / Config.FOutput, Point)
+				|| !Config.RenderPointToFrustum(Point, Point))
+			{
+				return FVector2D(NAN, NAN);
+			}
 			return Point * FVector2D(Size.X / (Config.TanRight - Config.TanLeft), Size.Y / (Config.TanBottom - Config.TanTop));
 		};
 		for (int32 J = 0; J <= 40; ++J)
@@ -740,7 +747,10 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 				const FVector2D PerY = ToRenderPixels(X, Y + 0.5) - ToRenderPixels(X, Y - 0.5);
 				const double Sum = PerX.SizeSquared() + PerY.SizeSquared();
 				const double Det = FVector2D::CrossProduct(PerX, PerY);
-				Required = FMath::Max(Required, 1.0 / FMath::Sqrt(0.5 * (Sum - FMath::Sqrt(FMath::Max(0.0, Sum * Sum - 4.0 * Det * Det)))));
+				if (FMath::IsFinite(Sum))
+				{
+					Required = FMath::Max(Required, 1.0 / FMath::Sqrt(0.5 * (Sum - FMath::Sqrt(FMath::Max(0.0, Sum * Sum - 4.0 * Det * Det)))));
+				}
 			}
 		}
 		return Required;
@@ -751,7 +761,7 @@ bool FTempoLensTileFrustumFitTest::RunTest(const FString& Parameters)
 		FTempoLensParameters Params;
 		Params.LensModel = Case.Model;
 		Params.Xi = -0.2f;
-		Params.Alpha = 0.55f;
+		Params.Alpha = Case.Alpha;
 		Params.PrincipalPoint = Case.PrincipalPoint;
 		const TUniquePtr<FLensModel> FullModel = CreateLensModel(Params, 0.0, 0.0);
 		const double FOutput = FullModel->ComputeFOutputForFullImage(Case.SizeXY, Case.FOV);

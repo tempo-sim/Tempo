@@ -1082,8 +1082,12 @@ namespace
 		TArray<FVector> Outline;
 		TArray<FPixel> Pixels;
 		FIntPoint SizeXY = FIntPoint::ZeroValue;
+		// Whether part of the tile lies outside the lens's domain and shows nothing.
+		bool bClipped = false;
 
-		// Returns false if any sample has no render point.
+		// Samples outside the lens's domain are dropped, and the outline follows the domain's edge
+		// there instead, so the frustum still holds every pixel that shows something. Returns false
+		// if the tile's center has no render point.
 		bool Init(const FLensModel& Model, const FIntPoint& InSizeXY, double FOutput)
 		{
 			SizeXY = InSizeXY;
@@ -1098,16 +1102,44 @@ namespace
 				return true;
 			};
 
+			const FVector2D Center = 0.5 * FVector2D(SizeXY);
+			FVector CenterRay;
+			if (!GetRay(Center.X, Center.Y, CenterRay))
+			{
+				return false;
+			}
+
 			constexpr int32 NumPerEdge = 33;
 			for (int32 I = 0; I < NumPerEdge; ++I)
 			{
 				const double Alpha = static_cast<double>(I) / (NumPerEdge - 1);
 				for (const FVector2D& Point : { FVector2D(Alpha, 0.0), FVector2D(Alpha, 1.0), FVector2D(0.0, Alpha), FVector2D(1.0, Alpha) })
 				{
-					if (!GetRay(Point.X * SizeXY.X, Point.Y * SizeXY.Y, Outline.AddDefaulted_GetRef()))
+					const FVector2D Edge = Point * FVector2D(SizeXY);
+					FVector Ray;
+					if (!GetRay(Edge.X, Edge.Y, Ray))
 					{
-						return false;
+						bClipped = true;
+						Ray = CenterRay;
+						double Inside = 0.0;
+						double Beyond = 1.0;
+						for (int32 Iteration = 0; Iteration < 30; ++Iteration)
+						{
+							const double Middle = 0.5 * (Inside + Beyond);
+							const FVector2D Position = FMath::Lerp(Center, Edge, Middle);
+							FVector MiddleRay;
+							if (GetRay(Position.X, Position.Y, MiddleRay))
+							{
+								Inside = Middle;
+								Ray = MiddleRay;
+							}
+							else
+							{
+								Beyond = Middle;
+							}
+						}
 					}
+					Outline.Add(Ray);
 				}
 			}
 
@@ -1119,18 +1151,19 @@ namespace
 				for (int32 I = 0; I < NumPerAxis; ++I)
 				{
 					const double X = 0.5 + (SizeXY.X - 1.0) * I / (NumPerAxis - 1);
-					FPixel& Pixel = Pixels.AddDefaulted_GetRef();
+					FPixel Pixel;
 					FVector XPlus, XMinus, YPlus, YMinus;
 					if (!GetRay(X, Y, Pixel.Ray) || !GetRay(X + Step, Y, XPlus) || !GetRay(X - Step, Y, XMinus)
 						|| !GetRay(X, Y + Step, YPlus) || !GetRay(X, Y - Step, YMinus))
 					{
-						return false;
+						continue;
 					}
 					Pixel.RayPerX = (XPlus - XMinus) / (2.0 * Step);
 					Pixel.RayPerY = (YPlus - YMinus) / (2.0 * Step);
+					Pixels.Add(Pixel);
 				}
 			}
-			return true;
+			return !Pixels.IsEmpty();
 		}
 	};
 
@@ -1258,7 +1291,9 @@ bool FitTileFrustum(const FLensModel& Model, const FIntPoint& OutputSizeXY, ETem
 	FFrustumFitParams Best;
 	const double StartRequired = ComputeFitRequiredUpsampling(Samples, Best);
 	const double BestRequired = SearchFrustumFit(Samples, /*bAllowSkew=*/ Fit == ETempoTileFrustumFit::Skewed, Best);
-	if (BestRequired > 0.99 * StartRequired)
+	// Config's own frustum opens as far as it can when part of the tile is outside the lens's domain,
+	// so any fit improves on it.
+	if (BestRequired == TNumericLimits<double>::Max() || (!Samples.bClipped && BestRequired > 0.99 * StartRequired))
 	{
 		return false;
 	}
