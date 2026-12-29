@@ -12,11 +12,17 @@
 // The server half of the shared-memory transport (TempoSharedMemory.h), read back here the way a client
 // reads it. No RHI; run via Scripts/Test.sh Tempo.Sensors.SharedMemory.
 
-#if WITH_DEV_AUTOMATION_TESTS && (PLATFORM_LINUX || PLATFORM_MAC)
+#if WITH_DEV_AUTOMATION_TESTS && (PLATFORM_LINUX || PLATFORM_MAC || PLATFORM_WINDOWS)
 
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/HideWindowsPlatformTypes.h"
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace
 {
@@ -57,6 +63,61 @@ namespace
 		return true;
 	}
 
+	// Maps the segment of this name as a client does, keeping only the mapping. Null if no segment has it.
+	uint8* MapSegment(const std::string& Name, uint64 SegmentSize)
+	{
+#if PLATFORM_WINDOWS
+		void* const Mapping = ::OpenFileMappingA(FILE_MAP_ALL_ACCESS, 0, Name.c_str());
+		if (!Mapping)
+		{
+			return nullptr;
+		}
+		void* Mapped = ::MapViewOfFile(Mapping, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(SegmentSize));
+		::CloseHandle(Mapping);
+		return static_cast<uint8*>(Mapped);
+#else
+		const int Fd = shm_open(Name.c_str(), O_RDWR, 0);
+		if (Fd < 0)
+		{
+			return nullptr;
+		}
+		void* Mapped = mmap(nullptr, SegmentSize, PROT_READ | PROT_WRITE, MAP_SHARED, Fd, 0);
+		close(Fd);
+		return Mapped == MAP_FAILED ? nullptr : static_cast<uint8*>(Mapped);
+#endif
+	}
+
+	void UnmapSegment(uint8* Base, uint64 SegmentSize)
+	{
+#if PLATFORM_WINDOWS
+		::UnmapViewOfFile(Base);
+#else
+		munmap(Base, SegmentSize);
+#endif
+	}
+
+	// Whether a client could still open a segment by this name.
+	bool SegmentNameExists(const FString& Name)
+	{
+#if PLATFORM_WINDOWS
+		void* const Mapping = ::OpenFileMappingA(FILE_MAP_READ, 0, TCHAR_TO_UTF8(*Name));
+		if (!Mapping)
+		{
+			return false;
+		}
+		::CloseHandle(Mapping);
+		return true;
+#else
+		const int Fd = shm_open(TCHAR_TO_UTF8(*Name), O_RDWR, 0);
+		if (Fd < 0)
+		{
+			return false;
+		}
+		close(Fd);
+		return true;
+#endif
+	}
+
 	// A client's mapping of one segment.
 	struct FClientMapping
 	{
@@ -70,17 +131,11 @@ namespace
 
 		FClientMapping(const std::string& Name, uint64 SegmentSize)
 		{
-			const int Fd = shm_open(Name.c_str(), O_RDWR, 0);
-			if (Fd >= 0)
+			Base = MapSegment(Name, SegmentSize);
+			if (Base)
 			{
-				void* Mapped = mmap(nullptr, SegmentSize, PROT_READ | PROT_WRITE, MAP_SHARED, Fd, 0);
-				close(Fd);
-				if (Mapped != MAP_FAILED)
-				{
-					Base = static_cast<uint8*>(Mapped);
-					Size = SegmentSize;
-					FPlatformAtomics::AtomicStore(reinterpret_cast<volatile int32*>(Base + 24), 1);
-				}
+				Size = SegmentSize;
+				FPlatformAtomics::AtomicStore(reinterpret_cast<volatile int32*>(Base + 24), 1);
 			}
 		}
 
@@ -88,7 +143,7 @@ namespace
 		{
 			if (Base)
 			{
-				munmap(Base, Size);
+				UnmapSegment(Base, Size);
 			}
 		}
 
@@ -233,7 +288,8 @@ bool FTempoSharedMemoryResizeTest::RunTest(const FString& Parameters)
 	ParseRef(Small.distances_m(), SmallRef);
 	ParseRef(Large.distances_m(), LargeRef);
 	TestNotEqual(TEXT("the larger one is in a new segment"), LargeRef.Name, SmallRef.Name);
-	TestTrue(TEXT("the attached segment's name is gone"), shm_open(TCHAR_TO_UTF8(*SmallRef.Name), O_RDWR, 0) < 0);
+	TestFalse(TEXT("the attached segment's name is gone"), SegmentNameExists(SmallRef.Name));
+	TestTrue(TEXT("the new segment's is there for the client to open"), SegmentNameExists(LargeRef.Name));
 
 	const FClientMapping LargeMapping(LargeRef);
 	if (TestNotNull(TEXT("the new segment can be mapped"), LargeMapping.Base))
@@ -242,7 +298,7 @@ bool FTempoSharedMemoryResizeTest::RunTest(const FString& Parameters)
 	}
 	TempoSensors::LidarScanSegment Next;
 	Stream->Encode(LargeScan, Next);
-	TestTrue(TEXT("once attached, its name is gone too"), shm_open(TCHAR_TO_UTF8(*LargeRef.Name), O_RDWR, 0) < 0);
+	TestFalse(TEXT("once attached, its name is gone too"), SegmentNameExists(LargeRef.Name));
 	Stream->Close();
 	TempoSensors::LidarScanSegment AfterClose;
 	TestFalse(TEXT("a closed stream goes inline"), Stream->Encode(LargeScan, AfterClose));

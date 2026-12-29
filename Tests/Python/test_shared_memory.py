@@ -9,13 +9,17 @@ The sensors group checks the two halves together.
 import mmap
 import os
 import struct
+import sys
 import uuid
 
 import pytest
 
 pytestmark = pytest.mark.contract
 
-_posixshmem = pytest.importorskip("_posixshmem")  # The fake server segment is POSIX; Windows is covered by the sensors group.
+# The fake server segment is a named file mapping on Windows and POSIX shared memory elsewhere, as the server's is.
+WINDOWS = sys.platform == "win32"
+_posixshmem = None if WINDOWS else pytest.importorskip("_posixshmem")
+NAME_PREFIX = "Local\\t.test." if WINDOWS else "/tempo.test."
 
 from tempo_sim import _shared_memory  # noqa: E402
 import tempo_sim.TempoSensors.Camera_pb2 as Camera  # noqa: E402
@@ -26,16 +30,19 @@ DATA_OFFSET = 4096
 
 class FakeServerSegment:
     def __init__(self, slot_count=2, slot_size=1 << 16):
-        self.name = f"/tempo.test.{uuid.uuid4().hex[:8]}"
+        self.name = f"{NAME_PREFIX}{uuid.uuid4().hex[:8]}"
         self.slot_count = slot_count
         self.slot_size = slot_size
         self.size = DATA_OFFSET + slot_count * slot_size
-        fd = _posixshmem.shm_open(self.name, os.O_CREAT | os.O_EXCL | os.O_RDWR, mode=0o600)
-        try:
-            os.ftruncate(fd, self.size)
-            self.map = mmap.mmap(fd, self.size)
-        finally:
-            os.close(fd)
+        if WINDOWS:
+            self.map = mmap.mmap(-1, self.size, tagname=self.name)
+        else:
+            fd = _posixshmem.shm_open(self.name, os.O_CREAT | os.O_EXCL | os.O_RDWR, mode=0o600)
+            try:
+                os.ftruncate(fd, self.size)
+                self.map = mmap.mmap(fd, self.size)
+            finally:
+                os.close(fd)
         struct.pack_into("<8sIIQII Q", self.map, 0, b"TEMPOSHM", 1, slot_count, slot_size, 0, 0, DATA_OFFSET)
 
     def write(self, slot, sequence, payload):
@@ -54,6 +61,8 @@ class FakeServerSegment:
 
     def close(self):
         self.map.close()
+        if WINDOWS:
+            return  # The name goes with the last handle to it.
         try:
             _posixshmem.shm_unlink(self.name)
         except FileNotFoundError:
@@ -106,7 +115,7 @@ def test_stale_slot_is_an_error(segment):
 
 def test_unmappable_segment_is_unavailable():
     reference = struct.pack("<8sIIQQQQ", b"TEMPOREF", 1, 0, 1, DATA_OFFSET, 10, DATA_OFFSET + 10) \
-        + b"/tempo.test.missing".ljust(32, b"\0")
+        + f"{NAME_PREFIX}missing".encode().ljust(32, b"\0")
     reader = _shared_memory.Reader(Camera.ColorImage.DESCRIPTOR)
     with pytest.raises(_shared_memory.Unavailable):
         reader.restore(Camera.ColorImage(data=reference))
@@ -131,5 +140,5 @@ def test_a_segment_that_cannot_be_mapped_leaves_payloads_inline(monkeypatch):
     monkeypatch.setattr(_shared_memory, "_unavailable_reason", None)
     reader = _shared_memory.Reader(Camera.ColorImage.DESCRIPTOR)
     with pytest.warns(RuntimeWarning):
-        assert not reader.attach((("tempo-shm-segment", "/tempo.test.missing"), ("tempo-shm-size", "8192")))
+        assert not reader.attach((("tempo-shm-segment", f"{NAME_PREFIX}missing"), ("tempo-shm-size", "8192")))
     assert not _shared_memory.enabled(), "a later stream would ask again"
