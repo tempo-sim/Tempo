@@ -122,7 +122,8 @@ tempo_sim.set_server(port=3000 + 8001)
 ```
 
 `-ServerPort=` sets Tempo's port on its own instead, and a different **Server Port** in Tempo's project
-settings moves them all by as much. In the editor, Tempo's port is always the one in those settings.
+settings moves them all by as much. In the editor, Tempo's port is always the one in those settings. So it is
+when CARLA's port is too high to follow, above 57534 by default.
 
 If something else has the port, a packaged, headless server
 [exits](../guides/troubleshooting.md#when-a-failed-start-exits-the-sim), as CARLA does when its own is taken.
