@@ -86,6 +86,13 @@ public:
 	void SetMaxGroupedCameraSeparation(const TempoSensors::SetMaxGroupedCameraSeparationRequest& Request, const TResponseDelegate<TempoCore::Empty>& ResponseContinuation) const;
 
 protected:
+	// The component classes that implement ITempoSensorInterface themselves; the sensors are the
+	// instances of these and of the classes derived from them. ForEachActiveSensor runs several times a
+	// frame, and a large level has tens of thousands of components that are not sensors. Native classes,
+	// so never collected; found once per world, so a sensor class in a module loaded later is only seen
+	// by the next world.
+	TArray<const UClass*> SensorClasses;
+
 	void OnRenderFrameCompleted() const;
 
 	// Sends every measurement whose readback has completed, waiting for the decode tasks.
@@ -109,7 +116,7 @@ protected:
 	FDelegateHandle BetweenFramesPollHandle;
 
 	// The active sensors, gathered once per engine frame: OnBetweenFramesPoll runs every millisecond or
-	// so and ForEachActiveSensor walks every actor component. The set can change between steps (spawn
+	// so, too often for ForEachActiveSensor's search. The set can change between steps (spawn
 	// and destroy RPCs run there), but a sensor spawned there has nothing to read back until a frame
 	// ticks, and the weak pointers drop one that is destroyed.
 	TArray<TWeakObjectPtr<UActorComponent>> BetweenFramesSensors;

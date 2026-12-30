@@ -58,6 +58,12 @@ namespace
 		TEXT("measured, how many captures later it was read back and consumed, and the luminance it measured."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<bool> CVarSkipUnrequestedColor(
+		TEXT("Tempo.Camera.SkipUnrequestedColor"), true,
+		TEXT("Whether a camera whose clients stream only depth, labels or bounding boxes renders without lighting. ")
+		TEXT("Turn it off if something in the project shows such a camera's texture."),
+		ECVF_Default);
+
 	// Lets the camera's motion vector rewarp extension be gathered into the view family rendered
 	// inside the scope, and nothing else (the proxy capture that follows, other sensors' captures).
 	struct FScopedMotionVectorRewarp
@@ -1033,7 +1039,12 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 			// Only requests this capture is new enough for (see StreamLastSequenceIds). A read too old
 			// for every request is still decoded, for nobody, so it doesn't hold up the newer ones.
 			const int32 ReadSequenceId = TextureRead->SequenceId;
-			TArray<FColorImageRequest> ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
+			// A read captured without lit color leaves those requests waiting too.
+			TArray<FColorImageRequest> ColorRequests;
+			if (TextureRead->bColorRendered)
+			{
+				ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
+			}
 			TArray<FLabelImageRequest> LabelRequests;
 			TArray<FDepthImageRequest> DepthRequests;
 			TArray<FBoundingBoxesRequest> BoundingBoxRequests;
@@ -1202,6 +1213,7 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::ColorImageRequest& Req
 {
 	FScopeLock RequestsLock(&RequestsMutex);
 	PendingColorImageRequests.Add({ Request, ResponseContinuation, GetMinSequenceId_Locked(ResponseContinuation.GetHandle()) });
+	LastColorRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
 }
 
@@ -1259,6 +1271,10 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request,
 		PendingVideoRequests.Add({ Request, ResponseContinuation, VideoEncoder->OnRequest() });
 	}
 	bVideoEncoderConfigured = false;
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		LastColorRequestFrame = GFrameCounter;
+	}
 }
 
 FTempoCameraIntrinsics UTempoCamera::GetIntrinsics() const
@@ -1455,7 +1471,10 @@ void UTempoCamera::LaunchDecodeForCompletedRead_RenderThread()
 			: static_cast<TTextureRead<FCameraPixelNoDepth>*>(TextureRead.Get())->bLabelsRendered;
 		// Only requests this capture is new enough for, as at the game thread's send.
 		const int32 ReadSequenceId = TextureRead->SequenceId;
-		ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
+		if (TextureRead->bColorRendered)
+		{
+			ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
+		}
 		if (bReadHasLabels)
 		{
 			LabelRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingLabelImageRequests, ReadSequenceId, StreamLastSequenceIds);
@@ -1950,11 +1969,26 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 	// something will read the label; the color path never does. The proxy render below skips it
 	// unconditionally: its material replaces scene color without sampling the stencil.
 	bool bLabelsPending;
+	bool bColorPending;
 	{
 		FScopeLock RequestsLock(&RequestsMutex);
+		bColorPending = !PendingColorImageRequests.IsEmpty() || !PendingVideoRequests.IsEmpty()
+			|| GFrameCounter - LastColorRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 		bLabelsPending = !PendingLabelImageRequests.IsEmpty() || !PendingBoundingBoxesRequests.IsEmpty();
 	}
 	P.bLabelsNeeded = bLabelsPending || GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
+	// Depth and labels need no lighting, so render unlit while nothing asks for color. A capture that
+	// nothing asked anything of keeps its color.
+	P.bColorNeeded = bColorPending || !(bDepthEnabled || P.bLabelsNeeded) || !CVarSkipUnrequestedColor.GetValueOnGameThread();
+	if (P.bColorNeeded != bWasColorNeeded)
+	{
+		// The history was rendered with other lighting.
+		for (FTempoCameraTile& Tile : Tiles)
+		{
+			Tile.bCameraCut |= Tile.bActive;
+		}
+		bWasColorNeeded = P.bColorNeeded;
+	}
 	const double CaptureWorldTime = World->GetTimeSeconds();
 	const double SceneTickDeltaSeconds = World->GetDeltaSeconds();
 	bool& bAnyTileNeedsRewarp = P.bAnyTileNeedsRewarp;
@@ -2136,6 +2170,14 @@ void UTempoCamera::RenderPreparedCapture(FTempoCameraPreparedCapture& P, TempoMu
 	const float ResolutionFraction = P.ResolutionFraction;
 	const float MaxExtrapolationFactor = P.MaxExtrapolationFactor;
 
+	const FEngineShowFlags LitShowFlags = ShowFlags;
+	const bool bLitRayTracing = bUseRayTracingIfEnabled;
+	if (!P.bColorNeeded)
+	{
+		OptimizeShowFlagsForNoColor(ShowFlags);
+		bUseRayTracingIfEnabled = false;
+	}
+
 	if (bSingleTileFastPath)
 	{
 		// Single tile, full post-process: render straight to the final RT in LDR. The distortion
@@ -2164,8 +2206,14 @@ void UTempoCamera::RenderPreparedCapture(FTempoCameraPreparedCapture& P, TempoMu
 
 		ShowFlags = SavedShowFlags;
 
-		AddStitch(Sink);
+		if (P.bColorNeeded)
+		{
+			AddStitch(Sink);
+		}
 	}
+
+	ShowFlags = LitShowFlags;
+	bUseRayTracingIfEnabled = bLitRayTracing;
 
 	FinishCapture(P, Sink);
 }
@@ -2247,6 +2295,7 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 			GetComponentTransform(), MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds), bLabelsNeeded);
 	}
 
+	NewRead->bColorRendered = P.bColorNeeded;
 	NewRead->StagingTexture = AcquireNextStagingTexture();
 
 	// The readback watcher reads this off the render thread and launches the decode straight away,
@@ -2316,7 +2365,7 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 		// GetOrCreateProxyTonemapMID) replaces scene color with SharedStitchHDRTextureTarget's HDR
 		// linear color before Bloom/AE/Tonemapper, so the tonemapped LDR output landing in the
 		// inherited TextureTarget is effectively tonemap(stitched HDR).
-		if (GetOrCreateProxyTonemapMID())
+		if (P.bColorNeeded && GetOrCreateProxyTonemapMID())
 		{
 			// The proxy's scene render is useless — its PPM overwrites scene color before bloom/AE. Hide
 			// world geometry and lighting so nothing gets rasterized.
@@ -2475,13 +2524,14 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	// RT draws above, so by the time it runs SharedFinalTextureTarget holds this capture and
 	// OnRenderCompleted (also on the render thread) reads CapturedVideoSequenceId coherently — instead
 	// of the game-thread SequenceId, which races and could name a capture not yet rendered.
+	// A capture without color has nothing to encode, and has overwritten the one before it.
 	const int32 CapturedVideoSequenceIdThisFrame = SequenceId - 1;
-	Sink.Command([this, CapturedVideoSequenceIdThisFrame]()
+	Sink.Command([this, CapturedVideoSequenceIdThisFrame, bColorRendered = P.bColorNeeded]()
 	{
 		ENQUEUE_RENDER_COMMAND(TempoCameraPublishVideoSequenceId)(
-			[this, CapturedVideoSequenceIdThisFrame](FRHICommandListImmediate&)
+			[this, CapturedVideoSequenceIdThisFrame, bColorRendered](FRHICommandListImmediate&)
 			{
-				CapturedVideoSequenceId = CapturedVideoSequenceIdThisFrame;
+				CapturedVideoSequenceId = bColorRendered ? CapturedVideoSequenceIdThisFrame : LastEncodedVideoSequenceId;
 			});
 	});
 
