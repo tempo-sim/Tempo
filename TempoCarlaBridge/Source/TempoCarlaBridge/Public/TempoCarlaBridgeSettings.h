@@ -61,9 +61,10 @@ protected:
 	bool bUseCarlaIntensity = true;
 
 	// Whether fog, dust and smoke weaken a lidar's returns and add their own. Without them, and with CARLA's
-	// intensity, the lidar can stop rendering after the depth pass, which costs less. Read as a lidar spawns.
+	// intensity, the lidar stops rendering after the depth pass, which costs less. Off as CARLA's lidar has fog
+	// only as atmosphere_attenuation_rate, which its intensity already has. Read as a lidar spawns.
 	UPROPERTY(EditAnywhere, Config, Category="Lidar")
-	bool bSimulateLidarParticipatingMedia = true;
+	bool bSimulateLidarParticipatingMedia = false;
 
 	// The width of a lidar beam in degrees, which sets the resolution the lidar renders at. CARLA's
 	// lidar has no such attribute.

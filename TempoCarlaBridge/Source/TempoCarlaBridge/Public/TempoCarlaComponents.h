@@ -42,6 +42,8 @@ class TEMPOCARLABRIDGE_API UTempoCarlaLidarComponent : public UTempoLidar
 public:
 	void Configure(const FLidarDescription& Description);
 
+	virtual void BeginPlay() override;
+
 protected:
 	// CARLA decides when this captures.
 	virtual bool ShouldManageOwnTimer() const override { return false; }

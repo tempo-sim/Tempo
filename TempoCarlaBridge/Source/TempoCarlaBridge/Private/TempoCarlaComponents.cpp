@@ -103,3 +103,15 @@ void UTempoCarlaLidarComponent::Configure(const FLidarDescription& Description)
 			*GetNameSafe(GetOwner()), Description.Range / 100.0, MaxDistance / 100.0);
 	}
 }
+
+void UTempoCarlaLidarComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	// Now, not after the first scans, as the lidar otherwise would: the change costs a scan, which a
+	// synchronous client would wait for.
+	if (GetDefault<UTempoCarlaBridgeSettings>()->GetUseCarlaIntensity() && CanRenderDepthOnly())
+	{
+		SetDepthOnly(true);
+	}
+}

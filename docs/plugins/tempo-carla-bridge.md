@@ -181,9 +181,10 @@ Fixed Step, needs Tempo's world settings class, and CARLA's maps have their own.
 - `range` can go up to TempoSensors' maximum lidar depth setting, 400 m by default.
 - Each tick renders the lidar's whole field of view and sends the part it turned through, so a tick much
   shorter than a rotation costs as much as a long one.
-- Fog and other participating media weaken returns and add their own, as in
-  [TempoSensors](tempo-sensors.md#participating-media). Turning that off, with **Simulate Lidar Participating
-  Media** in the settings, lets the lidar render less.
+- It renders only depth, as CARLA's intensity needs nothing else. Fog and other participating media have no
+  effect on it, as they have none on CARLA's. With **Simulate Lidar Participating Media** on in the settings,
+  it renders materials as well, and media weaken returns and add their own, as in
+  [TempoSensors](tempo-sensors.md#participating-media).
 - `ray_backend` is ignored.
 
 **All of them**
