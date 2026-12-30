@@ -196,10 +196,10 @@ struct FTempoSharedMemoryStream::FSegment
 	}
 
 	// Names the segment that is to replace this one, for the client to map.
-	void AnnounceNext(const FSegment& Next) const
+	void AnnounceNext(const FSegment& Segment) const
 	{
-		Put<uint64>(Base, NextSizeOffset, Next.Size);
-		FMemory::Memcpy(Base + NextNameOffset, Next.Name, MaxNameLength);
+		Put<uint64>(Base, NextSizeOffset, Segment.Size);
+		FMemory::Memcpy(Base + NextNameOffset, Segment.Name, MaxNameLength);
 		FPlatformAtomics::AtomicStore(NextState(), NextAnnounced);
 	}
 
