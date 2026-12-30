@@ -14,7 +14,7 @@ of data. The rest of Tempo comes with it, so the same running simulator also ans
 |---|---|---|
 | `sensor.camera.tempo_rgb` | `sensor.camera.rgb` | `carla.Image` |
 | `sensor.camera.tempo_depth` | `sensor.camera.depth` | `carla.Image`, in CARLA's depth encoding |
-| `sensor.lidar.tempo_ray_cast` | `sensor.lidar.ray_cast` | `carla.LidarMeasurement` |
+| `sensor.lidar.tempo` | `sensor.lidar.ray_cast` | `carla.LidarMeasurement` |
 
 Tempo's lidar measures what the renderer draws, so it sees rendered geometry, where CARLA's traces rays
 against collision shapes.
@@ -85,7 +85,7 @@ number and transform it was captured at.
 
 ## Use Tempo's API too
 
-The simulator also runs Tempo's server, on port 10001. Install the client with `pip install tempo-sim`,
+The simulator also runs Tempo's server, on port 10001 ([CARLA's port plus 8001](#several-servers-on-one-machine)). Install the client with `pip install tempo-sim`,
 and use it beside CARLA's, from the same script if you like. This adds a second camera to a vehicle CARLA
 spawned, and streams it straight from Tempo:
 
@@ -108,15 +108,25 @@ boxes from one render, fisheye lenses, and H.264 video.
 
 ### Several servers on one machine
 
-Each needs a Tempo port of its own, as it does a CARLA one:
+Give each its own CARLA port, as CARLA needs anyway. Tempo's port follows it, 8001 above, so this server's
+Tempo port is 11001:
 
 ```bash
-./CarlaUnreal.sh -carla-rpc-port=3000 -ServerPort=10002
+./CarlaUnreal.sh -carla-rpc-port=3000
 ```
 
-A server that finds its Tempo port taken logs an error and runs on without Tempo's API. Its CARLA
-sensors, Tempo's among them, still work. (Without this plugin, a packaged, headless Tempo sim
-[exits](../guides/troubleshooting.md#when-a-failed-start-exits-the-sim) instead.)
+```python
+import tempo_sim
+
+tempo_sim.set_server(port=3000 + 8001)
+```
+
+`-ServerPort=` sets Tempo's port on its own instead, and a different **Server Port** in Tempo's project
+settings moves them all by as much. In the editor, Tempo's port is always the one in those settings.
+
+If something else has the port, a packaged, headless server
+[exits](../guides/troubleshooting.md#when-a-failed-start-exits-the-sim), as CARLA does when its own is taken.
+Pass `-AllowServerStartFailure` to have it run on without Tempo's API.
 
 ### Time
 
@@ -153,7 +163,8 @@ Fixed Step, needs Tempo's world settings class, and CARLA's maps have their own.
 - Each tick renders the lidar's whole field of view and sends the part it turned through, so a tick much
   shorter than a rotation costs as much as a long one.
 - Fog and other participating media weaken returns and add their own, as in
-  [TempoSensors](tempo-sensors.md#participating-media).
+  [TempoSensors](tempo-sensors.md#participating-media). Turning that off, with **Simulate Lidar Participating
+  Media** in the settings, lets the lidar render less.
 - `ray_backend` is ignored.
 
 **All of them**

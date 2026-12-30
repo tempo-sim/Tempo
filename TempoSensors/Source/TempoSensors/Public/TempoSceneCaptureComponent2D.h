@@ -17,11 +17,6 @@
 
 #include "TempoSceneCaptureComponent2D.generated.h"
 
-namespace TempoSensors
-{
-	class MeasurementHeader;
-}
-
 class FTextureRenderTargetResource;
 
 // Most row bands the staging-surface copy is split into. Enough to spread a full camera frame
@@ -117,7 +112,6 @@ struct FTextureRead : public TSharedFromThis<FTextureRead>
 	}
 
 	FTempoMeasurementHeader TEMPOSENSORS_API MakeMeasurementHeader(double TransmissionTime) const;
-	void TEMPOSENSORS_API ExtractMeasurementHeader(float TransmissionTime, TempoSensors::MeasurementHeader* MeasurementHeaderOut) const;
 
 	// Whether the capture rendered lit color. Without it color requests stay pending for the next read that has it.
 	bool bColorRendered = true;
@@ -502,9 +496,10 @@ public:
 	// engine re-arms the release at the end of each EndFrame().
 	static void PinRayTracingSceneUsedThisFrame(FSceneInterface* Scene);
 
-	// Captures at the end of this world tick, if anything has been requested, as the capture timer would
-	// have it do. For a sensor whose owner decides when it captures (see bCaptureOnTimer).
-	void TriggerCapture();
+	// Captures a frame, if anything has been requested. The capture timer calls it once per period; an owner
+	// that decides when its sensor captures calls it instead (see ShouldManageOwnTimer). A component whose
+	// captures an outer owner executes overrides it to mark one pending.
+	virtual void TriggerCapture();
 
 protected:
 	// Derived components must override this to return whether they have pending requests.
@@ -522,8 +517,8 @@ protected:
 	// a single readback command for the whole sensor. Derived tile components should return false.
 	virtual bool ShouldManageOwnReadback() const { return true; }
 
-	// When false, this component does not start a capture timer on Activate. An outer owner drives
-	// CaptureScene() directly when it has captured all its tiles. Derived tile components should return false.
+	// When false, this component does not start a capture timer on Activate, and captures only when its owner
+	// calls TriggerCapture.
 	virtual bool ShouldManageOwnTimer() const { return true; }
 
 	bool IsAnyReadAwaitingRender() const;
@@ -544,11 +539,6 @@ protected:
 	// The rate in Hz this sensor updates at.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
 	float RateHz = 10.0;
-
-	// Whether this sensor captures on its own, at RateHz. If not, it captures when TriggerCapture is
-	// called. Takes effect when the sensor is next activated.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo", AdvancedDisplay)
-	bool bCaptureOnTimer = true;
 
 	// Capture resolution.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Tempo")
@@ -604,12 +594,8 @@ protected:
 	// Starts or restarts the capture timer at RateHz; see GetFirstCaptureDelay.
 	void RestartCaptureTimer();
 
-	// Called by the capture timer once per period. Captures a frame, if any client has requested one.
-	// A component whose captures an outer owner executes overrides it to mark one pending instead.
-	virtual void OnCaptureTimer();
-
 private:
-	// The capture timer's callback: calls OnCaptureTimer, then re-arms the timer. In FixedStep it re-arms
+	// The capture timer's callback: calls TriggerCapture, then re-arms the timer. In FixedStep it re-arms
 	// on every firing, for the next multiple of the period in sim time; otherwise only when RateHz has
 	// changed.
 	void OnCaptureTimerFired();

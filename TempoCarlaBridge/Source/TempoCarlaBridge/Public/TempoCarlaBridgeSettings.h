@@ -24,6 +24,7 @@ public:
 	bool GetReplaceCarlaSensors() const;
 	bool GetUseCarlaPostProcess() const { return bUseCarlaPostProcess; }
 	bool GetUseCarlaIntensity() const { return bUseCarlaIntensity; }
+	bool GetSimulateLidarParticipatingMedia() const { return bSimulateLidarParticipatingMedia; }
 	float GetLidarBeamDivergence() const { return LidarBeamDivergence; }
 
 protected:
@@ -43,6 +44,11 @@ protected:
 	// drop-off by intensity applies to whichever is used.
 	UPROPERTY(EditAnywhere, Config, Category="Lidar")
 	bool bUseCarlaIntensity = true;
+
+	// Whether fog, dust and smoke weaken a lidar's returns and add their own. Without them, and with CARLA's
+	// intensity, the lidar can stop rendering after the depth pass, which costs less. Read as a lidar spawns.
+	UPROPERTY(EditAnywhere, Config, Category="Lidar")
+	bool bSimulateLidarParticipatingMedia = true;
 
 	// The width of a lidar beam in degrees, which sets the resolution the lidar renders at. CARLA's
 	// lidar has no such attribute.

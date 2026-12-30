@@ -420,8 +420,8 @@ protected:
 	// streams it answers. Under RequestsMutex.
 	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
 
-	// Takes the pending requests Read can answer out of PendingRequests: all of them if it was
-	// rendered with labels, and otherwise only those that set exclude_labels. Under RequestsMutex.
+	// Takes the pending requests Read can answer out of PendingRequests (see TempoLidarRequests.h). Under
+	// RequestsMutex.
 	TArray<FLidarScanRequest> TakeRequestsAnsweredBy_Locked(const FTextureRead& Read);
 
 	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch

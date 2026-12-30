@@ -10,6 +10,7 @@
 #include "TempoCoreUtils.h"
 #include "TempoCustomDepthSkipViewExtension.h"
 #include "TempoLidarParticipatingMediaViewExtension.h"
+#include "TempoLidarRequests.h"
 #include "TempoMotionVectorRewarpViewExtension.h"
 #include "TempoMultiViewCapture.h"
 
@@ -74,14 +75,9 @@ namespace
 		TEXT("Whether a lidar whose clients read neither labels nor reflectivities stops rendering after the depth pass."),
 		ECVF_Default);
 
-	bool NeedsMaterials(const FLidarScanRequest& Req)
-	{
-		return !Req.bExcludeReflectivities || !Req.bExcludeLabels || Req.bIncludeColor;
-	}
-
 	bool AnyNeedsMaterials(const TArray<FLidarScanRequest>& Requests)
 	{
-		return Requests.ContainsByPredicate(&NeedsMaterials);
+		return Requests.ContainsByPredicate(&TempoLidarRequests::NeedsMaterials);
 	}
 
 	// Calls Visitor with the shared read as its own type.
@@ -778,6 +774,10 @@ void UTempoLidar::RequestMeasurement(FLidarScanRequest Request)
 		}
 	}
 	bRequestedSinceCapture = true;
+	if (!Request.Stream.IsValid())
+	{
+		Request.MinSequenceId = SequenceId;
+	}
 	if (!Request.bExcludeLabels)
 	{
 		LastLabelRequestFrame = GFrameCounter;
@@ -1268,29 +1268,12 @@ TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FText
 {
 	const bool bLabelsRendered = VisitSharedRead(Read, [](const auto& Shared) { return Shared.bLabelsRendered; });
 	const bool bReadDepthOnly = Read.GetType() == TEXT("LidarDepthOnlyShared");
-	if (bLabelsRendered)
-	{
-		bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(PendingRequests);
-		return MoveTemp(PendingRequests);
-	}
 	// A read captured without its custom depth pass has all-zero labels. A request that wants labels
 	// waits for the first read that has them, which RenderCapture renders while one is pending. Only
 	// the streams this read answers become the last answered (DecodeAndRespond_Locked), so the next
 	// read waits for each of them to ask again, as after any other read.
-	TArray<FLidarScanRequest> Answered;
-	TArray<FLidarScanRequest> Waiting;
-	for (FLidarScanRequest& Pending : PendingRequests)
-	{
-		if (bReadDepthOnly ? !NeedsMaterials(Pending) : Pending.bExcludeLabels)
-		{
-			Answered.Add(MoveTemp(Pending));
-		}
-		else
-		{
-			Waiting.Add(MoveTemp(Pending));
-		}
-	}
-	PendingRequests = MoveTemp(Waiting);
+	TArray<FLidarScanRequest> Answered = TempoLidarRequests::TakeRequestsAnsweredBy(PendingRequests, Read.SequenceId, bLabelsRendered, bReadDepthOnly);
+	bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(Answered);
 	return Answered;
 }
 

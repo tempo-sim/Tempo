@@ -313,4 +313,7 @@ struct FLidarScanRequest : TTempoMeasurementRequest<FTempoLidarSegment>
 	// The requester reads neither reflectivities nor intensities that depend on them. While every request
 	// says so, and excludes labels, the lidar can stop rendering after the depth pass.
 	bool bExcludeReflectivities = false;
+	// Set by the lidar: the oldest scan that may answer a request with no Stream, which is the next one. A
+	// stream may take any scan it has not had.
+	int32 MinSequenceId = 0;
 };

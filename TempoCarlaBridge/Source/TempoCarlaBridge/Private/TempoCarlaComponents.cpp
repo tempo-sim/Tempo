@@ -37,11 +37,6 @@ namespace
 	}
 }
 
-UTempoCarlaCameraComponent::UTempoCarlaCameraComponent()
-{
-	bCaptureOnTimer = false;
-}
-
 void UTempoCarlaCameraComponent::Configure(const ASceneCaptureSensor& Sensor)
 {
 	SizeXY = FIntPoint(static_cast<int32>(Sensor.GetImageWidth()), static_cast<int32>(Sensor.GetImageHeight()));
@@ -55,11 +50,6 @@ void UTempoCarlaCameraComponent::ApplyPostProcess(const ASceneCaptureSensor& Sen
 	{
 		MergePostProcessOverrides(CarlaCapture->PostProcessSettings, PostProcessSettings);
 	}
-}
-
-UTempoCarlaLidarComponent::UTempoCarlaLidarComponent()
-{
-	bCaptureOnTimer = false;
 }
 
 void UTempoCarlaLidarComponent::Configure(const FLidarDescription& Description)
@@ -79,6 +69,7 @@ void UTempoCarlaLidarComponent::Configure(const FLidarDescription& Description)
 	const double RotationFrequency = FMath::Max(static_cast<double>(Description.RotationFrequency), UE_DOUBLE_SMALL_NUMBER);
 	HorizontalBeams = static_cast<int32>(FMath::Clamp(FMath::RoundToDouble(Description.PointsPerSecond / (RotationFrequency * Channels)), 2.0, 36000.0));
 	BeamDivergence = GetDefault<UTempoCarlaBridgeSettings>()->GetLidarBeamDivergence();
+	bSimulateParticipatingMedia = GetDefault<UTempoCarlaBridgeSettings>()->GetSimulateLidarParticipatingMedia();
 
 	MaxDistance = Description.Range;
 	const double MaxLidarDepth = GetDefault<UTempoSensorsSettings>()->GetMaxLidarDepth();

@@ -842,7 +842,7 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 			Group.Measurement->Width = Width;
 			Group.Measurement->Height = Height;
 			Group.Measurement->Header = TextureRead->MakeMeasurementHeader(TransmissionTime);
-			Group.Measurement->Boxes = Boxes;
+			Group.Measurement->Boxes = &Group == &BoundingBoxGroups.Last() ? MoveTemp(Boxes) : Boxes;
 		}
 	}
 
@@ -1208,7 +1208,7 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 			}
 
 			const double TransmissionTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-			for (const FTempoEncodedVideoPacket& Packet : Packets)
+			for (FTempoEncodedVideoPacket& Packet : Packets)
 			{
 				TArray<TMeasurementGroup<FVideoRequest>> VideoGroups = GroupRequests(Requests);
 				for (TMeasurementGroup<FVideoRequest>& Group : VideoGroups)
@@ -1218,7 +1218,8 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 					Frame.Height = Packet.Height;
 					Frame.Codec = ETempoVideoCodec::H264;
 					Frame.bIsKeyframe = Packet.bIsKeyframe;
-					Frame.Data = Packet.Data;
+					// Nearly always there is one group, and nothing to copy.
+					Frame.Data = &Group == &VideoGroups.Last() ? MoveTemp(Packet.Data) : Packet.Data;
 					// No owner or transform: the packet does not carry its capture's.
 					Frame.Header.SequenceId = Packet.SequenceId;
 					Frame.Header.CaptureTime = Packet.CaptureTime;

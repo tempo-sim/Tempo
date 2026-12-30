@@ -44,11 +44,11 @@ public:
 	// Server Settings.
 	EServerTransport GetServerTransport() const { return ServerTransport; }
 	int32 GetServerPort() const { return ServerPort; }
+	// For this run only, and only before the server starts, which is after every module has loaded.
+	void SetServerPort(int32 ServerPortIn) { ServerPort = ServerPortIn; }
 	const FString& GetServerSocketPath() const { return ServerSocketPath; }
 	EServerCompressionLevel GetServerCompressionLevel() const { return ServerCompressionLevel; }
 	bool GetExitOnServerStartFailure() const { return bExitOnServerStartFailure; }
-	// For this run only. For a plugin whose simulator is useful to someone without Tempo's server.
-	void SetExitOnServerStartFailure(bool bExitOnServerStartFailureIn) { bExitOnServerStartFailure = bExitOnServerStartFailureIn; }
 	int32 GetMaxEventProcessingTime() const { return MaxEventProcessingTimeMicroSeconds; }
 	int32 GetMaxEventWaitTime() const { return MaxEventWaitTimeNanoSeconds; }
 
