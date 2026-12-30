@@ -227,6 +227,33 @@ many to expect per frame) carries per-return `distances`, `intensities`, `labels
 `elevations`. Azimuths and elevations are negated from Unreal's internal left-handed Z-down
 convention so client-side point-cloud math renders right-handed Z-up directly.
 
+### Skip materials for a lidar whose clients read only ranges { #range-only-lidar }
+
+A client that reads neither labels nor reflectivities can say so by setting `exclude_labels` and
+`exclude_reflectivities` in its `LidarScanRequest`, and the lidar then stops rendering after the depth
+pass.
+
+This needs all of the following. Otherwise the lidar renders as usual:
+
+- `bSimulateParticipatingMedia` is **off**. It is on by default.
+- Every client of the lidar sets both flags, and none sets `include_color`. The lidar switches after
+  30 captured frames of that, and back with the first request that wants more.
+- The project has a full depth pass, which Nanite, DBuffer decals or virtual textures each turn on.
+  `r.VelocityOutputPass` can be 0 (the default) or 1.
+
+Without materials, `reflectivities` and `labels` are 0, and `intensities` follow the angle of the surface
+but not its normal map. Ranges come from the same surfaces, but beams that graze an edge can differ.
+
+!!! warning "Water and hair strands are not seen"
+    Unreal leaves two things out of a capture that stops after the depth pass: surfaces with the Single
+    Layer Water shading model, which the Water plugin's water bodies use, and grooms rendered as strands.
+    Beams pass through them and return what is behind, such as the riverbed. Where a client needs returns
+    from them, leave out `exclude_reflectivities`, or set `Tempo.Lidar.DepthOnly 0` to keep every lidar
+    rendering materials.
+
+It uses an experimental engine setting, `r.SceneCapture.DepthPrepassOptimization`, turned on only while the
+lidar's own captures render. A project's own scene depth captures are not affected.
+
 ### Participating media: dust, smoke and fog { #participating-media }
 
 The lidar is a scene-depth sensor, and none of the things a camera renders as dust, smoke or fog

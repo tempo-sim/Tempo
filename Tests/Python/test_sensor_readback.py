@@ -1552,6 +1552,178 @@ def test_a_lidar_label_stream_opened_late_gets_labels(lidar_rig, labeled_scene, 
     )
 
 
+@pytest.fixture
+def range_only_lidar(lidar_rig):
+    """lidar_rig with participating media off, which a lidar needs before it can skip materials."""
+    owner, sensor = lidar_rig
+    media = "bSimulateParticipatingMedia"
+    original = tw.get_property(actor=owner, component=sensor, property=media).bool_value
+    tw.set_property(actor=owner, component=sensor, property=media, value=WorldControl.Value(bool_value=False))
+    try:
+        yield owner, sensor
+    finally:
+        tw.set_property(actor=owner, component=sensor, property=media, value=WorldControl.Value(bool_value=original))
+
+
+async def _keep_latest_sweep(stream, latest):
+    """Keep the segments of the newest sweep `stream` delivers in `latest`."""
+    async for segment in stream:
+        if latest and latest[0].header.sequence_id != segment.header.sequence_id:
+            latest.clear()
+        latest.append(segment)
+
+
+async def _step_for_sweep(latest, timeout_s=30.0):
+    """Step, and return the whole sweep of that step, or None if none arrives within `timeout_s`."""
+    latest.clear()
+    await tc.step()
+    deadline = time.monotonic() + timeout_s
+    while not latest or len(latest) < latest[0].scan_count:
+        if time.monotonic() > deadline:
+            return None
+        await asyncio.sleep(0.005)
+    return list(latest)
+
+
+async def _settle_lidar(latest, steps=SETTLE_STEPS):
+    """Step at least `steps` times, and return the last step's sweep. As in _settle_reading, a step may
+    have none: a lidar that starts or stops rendering materials skips a capture."""
+    for step in range(steps + 10):
+        sweep = await _step_for_sweep(latest, timeout_s=2.0)
+        if step >= steps - 1 and sweep is not None:
+            return sweep
+    raise AssertionError(f"no sweep arrived in the last steps of {steps + 10} while settling")
+
+
+def _max_reflectivity(sweep):
+    return max(max(segment.reflectivities, default=0) for segment in sweep)
+
+
+def _returns_near(sweep, center, reach_m):
+    """How many of a sweep's returns lie within `reach_m` of `center` on every axis, for a lidar with
+    identity rotation."""
+    count = 0
+    for segment in sweep:
+        origin = segment.header.capture_transform.location
+        columns = (segment.distances_m, segment.azimuths_rad, segment.elevations_rad)
+        for d, az, el in zip(*(struct.unpack(f"<{len(c) // 4}f", c) for c in columns)):
+            if d > 0:
+                point = (
+                    origin.x + d * math.cos(el) * math.cos(az),
+                    origin.y + d * math.cos(el) * math.sin(az),
+                    origin.z + d * math.sin(el),
+                )
+                count += all(abs(a - b) <= reach_m for a, b in zip(point, center))
+    return count
+
+
+def test_a_range_only_lidar_sees_a_moving_object(camera_rig, range_only_lidar, fixed_step):
+    """A lidar rendering without materials must still see what moves.
+
+    Such a capture stops after the depth pass, and with the engine's default r.VelocityOutputPass=0 that
+    pass leaves out whatever moved since the last frame. A cube steps back and forth in front of the
+    lidar, and a sweep without materials must have as many returns on it as a full one."""
+    owner, sensor = range_only_lidar
+    size_m = 1.0
+    # Above the rig, whose own mesh is all the lidar sees from inside it.
+    tw.set_component_transform(
+        actor=owner, component=sensor, transform=Geometry.Transform(location=_vec(0.0, 0.0, 1.5))
+    )
+    ahead = (RIG_ORIGIN[0] + 3.0, RIG_ORIGIN[1], RIG_ORIGIN[2] + 1.5)
+    cube = tw.spawn_actor(
+        actor_type="StaticMeshActor", transform=Geometry.Transform(location=_vec(*ahead))
+    ).name
+
+    async def returns_on_cube(exclude):
+        stream = ts.stream_lidar_scans(
+            owner=owner, sensor=sensor, exclude_labels=exclude, exclude_reflectivities=exclude
+        ).__aiter__()
+        latest = []
+        reader = asyncio.ensure_future(_keep_latest_sweep(stream, latest))
+        counts = []
+        try:
+            await asyncio.sleep(0.1)
+            await _settle_lidar(latest)
+            for index in range(6):
+                center = (ahead[0], ahead[1] + (0.3 if index % 2 else -0.3), ahead[2])
+                await tw.set_actor_location(actor=cube, location=_vec(*center))
+                sweep = await _step_for_sweep(latest)
+                assert sweep is not None, "no whole sweep arrived within 30 s of a step"
+                counts.append(_returns_near(sweep, center, size_m / 2 + 0.05))
+            return counts, _max_reflectivity(sweep)
+        finally:
+            await _close(stream, reader)
+
+    try:
+        mesh = "StaticMeshComponent0"
+        tw.set_property(
+            actor=cube, component=mesh, property="Mobility", value=WorldControl.Value(enum_value="Movable")
+        )
+        # Not set_property, which leaves the component without the render state to draw its new mesh.
+        tw.call(actor=cube, component=mesh, function="SetStaticMesh").asset_arg(
+            "NewMesh", "/Engine/BasicShapes/Cube.Cube"
+        ).execute()
+        with _Rates([range_only_lidar], fixed_step):
+            full, full_reflectivity = asyncio.run(returns_on_cube(False))
+            range_only, range_only_reflectivity = asyncio.run(returns_on_cube(True))
+    finally:
+        tw.destroy_actor(actor=cube)
+        tw.set_component_transform(actor=owner, component=sensor, transform=Geometry.Transform())
+
+    assert min(full) >= 20, f"a full sweep has only {full} returns on the cube, too few to compare with"
+    assert full_reflectivity > 0, "a full sweep has no reflectivities, so there is no telling the two apart"
+    if range_only_reflectivity > 0:
+        pytest.skip("The lidar went on rendering materials, as in a project without a full depth pass.")
+    missing = [(a, b) for a, b in zip(full, range_only) if b < 0.8 * a]
+    assert not missing, f"returns on a moving cube, full and without materials: {list(zip(full, range_only))}"
+
+
+def test_a_full_stream_opened_on_a_range_only_lidar_gets_reflectivities(range_only_lidar, fixed_step):
+    """A stream that wants everything, opened on a lidar that has stopped rendering materials, must get
+    reflectivities in its first sweep, not one of the captures taken without them. The lidar stops
+    rendering them again once that stream is gone."""
+    owner, sensor = range_only_lidar
+
+    async def run():
+        range_stream = ts.stream_lidar_scans(
+            owner=owner, sensor=sensor, exclude_labels=True, exclude_reflectivities=True
+        ).__aiter__()
+        range_only = []
+        range_reader = asyncio.ensure_future(_keep_latest_sweep(range_stream, range_only))
+        full_stream = full_reader = None
+        try:
+            await asyncio.sleep(0.1)
+            before = _max_reflectivity(await _settle_lidar(range_only))
+
+            full = []
+            full_stream = ts.stream_lidar_scans(owner=owner, sensor=sensor).__aiter__()
+            full_reader = asyncio.ensure_future(_keep_latest_sweep(full_stream, full))
+            await asyncio.sleep(0.1)
+            for _ in range(4):
+                sweep = await _step_for_sweep(full, timeout_s=2.0)
+                if sweep is not None:
+                    break
+            first = _max_reflectivity(sweep) if sweep is not None else None
+
+            await _close(full_stream, full_reader)
+            full_stream = None
+            after = _max_reflectivity(await _settle_lidar(range_only))
+            return before, first, after
+        finally:
+            await _close(range_stream, range_reader)
+            if full_stream is not None:
+                await _close(full_stream, full_reader)
+
+    with _Rates([range_only_lidar], fixed_step):
+        before, first, after = asyncio.run(run())
+
+    if before > 0:
+        pytest.skip("The lidar went on rendering materials, as in a project without a full depth pass.")
+    assert first is not None, "a full stream had no sweep within 4 captures of being opened"
+    assert first > 0, "the full stream's first sweep was answered from a capture without materials"
+    assert after == 0, "the lidar went on rendering materials after the only stream that reads them closed"
+
+
 def test_a_slow_lidar_renders_labels_for_a_request_waiting_past_the_debounce(lidar_rig, labeled_scene, fixed_step):
     """A lidar whose captures are further apart than the label debounce must render labels for a
     request that has been waiting for one all that time.

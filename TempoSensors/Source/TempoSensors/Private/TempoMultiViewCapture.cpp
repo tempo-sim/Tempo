@@ -871,6 +871,47 @@ FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix)
 		static_cast<float>(CenterY));
 }
 
+bool CanDepthPassBeComplete(const FSceneInterface* Scene)
+{
+	const FScene* RenderScene = Scene ? const_cast<FSceneInterface*>(Scene)->GetRenderScene() : nullptr;
+	return RenderScene && (RenderScene->EarlyZPassMode == DDM_AllOpaque || RenderScene->EarlyZPassMode == DDM_AllOpaqueNoVelocity);
+}
+
+static void SetDepthPrepassOptimization(IConsoleVariable& Optimization, int32 Value)
+{
+	// At its current priority, so whatever owns it still does, or the lowest one if nothing has set it.
+	// Without a sink call, which would run every console variable sink after each capture; no sink reads it.
+	const uint32 SetBy = FMath::Max<uint32>(Optimization.GetFlags() & ECVF_SetByMask, ECVF_SetByScalability);
+	Optimization.Set(Value, static_cast<EConsoleVariableFlags>(SetBy | ECVF_Set_NoSinkCall_Unsafe));
+}
+
+FScopedStopAfterDepthPass::FScopedStopAfterDepthPass(bool bEnable)
+{
+	check(IsInGameThread());
+	IConsoleVariable* Variable = bEnable ? IConsoleManager::Get().FindConsoleVariable(TEXT("r.SceneCapture.DepthPrepassOptimization")) : nullptr;
+	if (Variable && Variable->GetInt() == 0)
+	{
+		Optimization = Variable;
+		SetDepthPrepassOptimization(*Optimization, 1);
+	}
+}
+
+FScopedStopAfterDepthPass::~FScopedStopAfterDepthPass()
+{
+	if (Optimization)
+	{
+		SetDepthPrepassOptimization(*Optimization, 0);
+	}
+}
+
+void KeepMovingPrimitivesInDepthPass(FPostProcessSettings& Settings)
+{
+	// FVelocityMeshProcessor::PrimitiveHasVelocityForView leaves out primitives smaller on screen than this
+	// percentage, and both places that take primitives out of the depth pass ask it. Nothing is this large.
+	Settings.bOverride_MotionBlurPerObjectSize = true;
+	Settings.MotionBlurPerObjectSize = 1e9f;
+}
+
 void SkipCustomDepthPass(FSceneView& View)
 {
 	check(IsInRenderingThread());

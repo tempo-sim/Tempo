@@ -100,6 +100,25 @@ private:
 };
 static_assert(sizeof(FLidarPixelWithColor) == 16, "FLidarPixelWithColor must match PF_R32G32B32A32_UINT stride");
 
+// 4-byte pixel format (PF_R32_FLOAT) of a capture that stops after the depth pass: scene depth in cm, and
+// nothing that comes from a material.
+struct FLidarPixelDepthOnly
+{
+	static constexpr bool bSupportsDepth = false;
+
+	FVector Normal() const { return FVector::ZeroVector; }
+	uint8 Label() const { return 0; }
+	uint8 ReflectivityByte() const { return 0; }
+	float Depth(float MinDepth, float MaxDepth, float MaxDiscretizedDepth) const
+	{
+		return FMath::Clamp(SceneDepth, MinDepth, MaxDepth);
+	}
+
+private:
+	float SceneDepth = 0.0f;
+};
+static_assert(sizeof(FLidarPixelDepthOnly) == 4, "FLidarPixelDepthOnly must match PF_R32_FLOAT stride");
+
 struct FLidarScanRequest
 {
 	TempoSensors::LidarScanRequest Request;
@@ -649,6 +668,16 @@ protected:
 	uint64 LastFrameWithoutColor = MAX_uint64;
 	static constexpr int32 ColorOffDebounceFrames = 30;
 
+	// Whether this lidar's captures stop after the depth pass, for clients that read neither labels nor
+	// reflectivities. Switched as bColorEnabled is: off at once, on after MaterialsOffDebounceFrames.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Tempo")
+	bool bDepthOnly = false;
+	void SetDepthOnly(bool bDepthOnlyIn);
+	bool CanRenderDepthOnly() const;
+	int32 FramesWithoutMaterials = 0;
+	uint64 LastFrameWithoutMaterials = MAX_uint64;
+	static constexpr int32 MaterialsOffDebounceFrames = 30;
+
 	// Guards PendingRequests and the state the readback watcher's launch shares with the game thread.
 	mutable FCriticalSection RequestsMutex;
 	TArray<FLidarScanRequest> PendingRequests;
@@ -679,6 +708,9 @@ protected:
 	double LastSendTimeSeconds = 0.0;
 	// Whether a decode the watcher launched answered a color request since the game thread's last send.
 	bool bColorRequestedSinceSend = false;
+	// The same for any request, and for one that needs materials rendered.
+	bool bAnsweredSinceSend = false;
+	bool bMaterialsRequestedSinceSend = false;
 	// The lidar's liveness for the readback watcher: each read holds it weakly and the watcher launches
 	// the decode through it. BeginPlay sets Lidar and EndPlay clears it under the lock, so a launch in
 	// progress finishes before EndPlay waits for the decodes, and none starts after it.
@@ -807,6 +839,17 @@ struct TTextureRead<FLidarPixelWithColor> : TLidarTextureReadBase<FLidarPixelWit
 	using TLidarTextureReadBase::TLidarTextureReadBase;
 
 	virtual FName GetType() const override { return TEXT("LidarColor"); }
+
+	// Returns false, leaving ScanSegmentOut untouched, if the read cannot be decoded.
+	bool Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const;
+};
+
+template <>
+struct TTextureRead<FLidarPixelDepthOnly> : TLidarTextureReadBase<FLidarPixelDepthOnly>
+{
+	using TLidarTextureReadBase::TLidarTextureReadBase;
+
+	virtual FName GetType() const override { return TEXT("LidarDepthOnly"); }
 
 	// Returns false, leaving ScanSegmentOut untouched, if the read cannot be decoded.
 	bool Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const;
