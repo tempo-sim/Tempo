@@ -453,7 +453,7 @@ namespace
 UTextureRenderTarget2D* UTempoSensorServiceSubsystem::GetGroupAtlas(int32 GroupId, const UTextureRenderTarget2D* Like, const FIntPoint& Size)
 {
 	TObjectPtr<UTextureRenderTarget2D>& Atlas = GroupAtlases.FindOrAdd(GroupId);
-	if (!Atlas || Atlas->SizeX != Size.X || Atlas->SizeY != Size.Y || Atlas->RenderTargetFormat != Like->RenderTargetFormat || Atlas->TargetGamma != Like->TargetGamma)
+	if (!Atlas || Atlas->SizeX != Size.X || Atlas->SizeY != Size.Y || Atlas->GetFormat() != Like->GetFormat() || Atlas->TargetGamma != Like->TargetGamma)
 	{
 		// Same format and gamma as the cameras' own targets: the tonemapper writes the same values
 		// into it, and the copy back moves them unchanged.
@@ -462,7 +462,15 @@ UTextureRenderTarget2D* UTempoSensorServiceSubsystem::GetGroupAtlas(int32 GroupI
 		Atlas->bGPUSharedFlag = Like->bGPUSharedFlag;
 		Atlas->RenderTargetFormat = Like->RenderTargetFormat;
 		Atlas->ClearColor = Like->ClearColor;
-		Atlas->InitAutoFormat(Size.X, Size.Y);
+		if (Like->OverrideFormat == PF_Unknown)
+		{
+			Atlas->InitAutoFormat(Size.X, Size.Y);
+		}
+		else
+		{
+			// A camera with depth on: four 16-bit channels, which no RenderTargetFormat gives.
+			Atlas->InitCustomFormat(Size.X, Size.Y, Like->OverrideFormat, Like->bForceLinearGamma);
+		}
 		Atlas->UpdateResourceImmediate(true);
 	}
 	return Atlas;

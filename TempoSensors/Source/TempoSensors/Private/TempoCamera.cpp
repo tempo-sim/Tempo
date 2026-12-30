@@ -45,6 +45,12 @@ namespace
 	// sun (bias near -20) and a moonless night (bias near +10).
 	constexpr float MaxSharedExposureBias = 24.0f;
 
+	TAutoConsoleVariable<bool> CVarFastPathWithDepth(
+		TEXT("Tempo.Camera.FastPathWithDepth"), true,
+		TEXT("Whether a single-tile camera streaming depth renders straight into its final image, as one that isn't does. ")
+		TEXT("Off: it renders through the multi-tile path's stitch, tonemap and merge passes."),
+		ECVF_Default);
+
 	TAutoConsoleVariable<int32> CVarLogExposureMeter(
 		TEXT("TempoSensors.Camera.LogExposureMeter"),
 		0,
@@ -1820,7 +1826,8 @@ void UTempoCamera::RenderCapture()
 
 bool UTempoCamera::IsSingleTileFastPath() const
 {
-	return GetNumActiveTiles() == 1 && !bDepthEnabled && UpsamplingFactor == 1.0f;
+	return GetNumActiveTiles() == 1 && UpsamplingFactor == 1.0f
+		&& (!bDepthEnabled || (CVarFastPathWithDepth.GetValueOnGameThread() && !GetDefault<UTempoSensorsSettings>()->IsCameraPostProcessMaterialWithDepthDirectNull()));
 }
 
 void UTempoCamera::ForEachViewState(TFunctionRef<void(FSceneViewStateInterface*)> Callback)
@@ -1871,13 +1878,12 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 	// silently re-expose the release race.
 	PinRayTracingSceneUsedThisFrame(Scene);
 
-	// Single-tile fast path: when there's exactly one active tile, depth packing isn't needed,
-	// and no upsampling is requested, render with full post-process (bloom/AE/tonemap on)
-	// directly to SharedFinalTextureTarget, skipping the aux unpack, proxy tonemap capture, and
-	// merge passes. Saves a separate FSceneRenderer pass plus two Canvas blits per frame; only
-	// viable for !bDepthEnabled because the depth-with-label encoding bit-packs into HDR alpha
-	// and can't survive LDR quantization, and only for UpsamplingFactor == 1 because the fast
-	// path writes straight to the 1× final RT with no place to do the K→1 downsample.
+	// Single-tile fast path: when there's exactly one active tile and no upsampling is requested,
+	// render with full post-process (bloom/AE/tonemap on) directly to SharedFinalTextureTarget,
+	// skipping the stitch, aux unpack, proxy tonemap capture, and merge passes. Saves a separate
+	// FSceneRenderer pass plus the Canvas blits per frame. With depth on, the tile's material packs
+	// the final pixel itself (see SetTileDepthEnabled). Only viable for UpsamplingFactor == 1 because
+	// the fast path writes straight to the 1× final RT with no place to do the K→1 downsample.
 	P.bSingleTileFastPath = IsSingleTileFastPath();
 	const bool bSingleTileFastPath = P.bSingleTileFastPath;
 
@@ -1894,6 +1900,16 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 		}
 	}
 	bWasSingleTileFastPath = bSingleTileFastPath;
+
+	// With depth on, the two paths use different materials. The one a tile was set up with can be the
+	// other path's: which path renders depends on every tile.
+	for (FTempoCameraTile& Tile : Tiles)
+	{
+		if (Tile.bActive && Tile.PostProcessMaterialInstance && Tile.PostProcessMaterialInstance->Parent != GetTileMaterial(bDepthEnabled))
+		{
+			ApplyTileDepthEnabled(Tile);
+		}
+	}
 
 	// Per-tile geometry (TileDestOffset, TileOutputSizeXY) is in 1× output pixels; the atlas RT
 	// is sized at K× output. Round each ViewRect *edge* through K so adjacent tiles' rects share
@@ -2862,29 +2878,26 @@ void UTempoCamera::RebuildResolveMaps()
 	OutputResolveWeight->UpdateResource();
 }
 
+UMaterialInterface* UTempoCamera::GetTileMaterial(bool bTileDepthEnabled) const
+{
+	const UTempoSensorsSettings* Settings = GetDefault<UTempoSensorsSettings>();
+	if (!bTileDepthEnabled)
+	{
+		return Settings->GetCameraPostProcessMaterialNoDepth();
+	}
+	return IsSingleTileFastPath() ? Settings->GetCameraPostProcessMaterialWithDepthDirect() : Settings->GetCameraPostProcessMaterialWithDepth();
+}
+
 void UTempoCamera::SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEnabled)
 {
 	const UTempoSensorsSettings* TempoSensorsSettings = GetDefault<UTempoSensorsSettings>();
 	check(TempoSensorsSettings);
 
-	UMaterialInterface* TargetMat = nullptr;
-	if (bTileDepthEnabled)
+	UMaterialInterface* TargetMat = GetTileMaterial(bTileDepthEnabled);
+	if (!TargetMat)
 	{
-		TargetMat = TempoSensorsSettings->GetCameraPostProcessMaterialWithDepth().Get();
-		if (!TargetMat)
-		{
-			UE_LOG(LogTempoSensors, Error, TEXT("PostProcessMaterialWithDepth is not set in TempoSensors settings"));
-			return;
-		}
-	}
-	else
-	{
-		TargetMat = TempoSensorsSettings->GetCameraPostProcessMaterialNoDepth().Get();
-		if (!TargetMat)
-		{
-			UE_LOG(LogTempoSensors, Error, TEXT("PostProcessMaterialNoDepth is not set in TempoSensors settings"));
-			return;
-		}
+		UE_LOG(LogTempoSensors, Error, TEXT("The camera's post process material %s depth is not set in TempoSensors settings"), bTileDepthEnabled ? TEXT("with") : TEXT("without"));
+		return;
 	}
 
 	// Reuse the existing MID iff its parent matches — avoids creating garbage when nothing
@@ -3269,6 +3282,17 @@ void UTempoCamera::SetDepthEnabled(bool bDepthEnabledIn)
 	ApplyDepthEnabled();
 }
 
+void UTempoCamera::ApplyTileDepthEnabled(FTempoCameraTile& Tile)
+{
+	SetTileDepthEnabled(Tile, bDepthEnabled);
+	UTempoSceneCaptureComponent2D::ApplyDistortionMapToMaterial(Tile.PostProcessMaterialInstance, Tile.DistortionMap);
+	// SetTileDepthEnabled swaps the parent material on a depth toggle and so builds a
+	// fresh MID; re-push the tile's tan-bounds and filter type, which would otherwise sit
+	// at the material's defaults and break radial-distance depth on off-axis tiles.
+	ApplyTileMaterialParams(Tile);
+	ApplyTilePostProcess(Tile);
+}
+
 void UTempoCamera::ApplyDepthEnabled()
 {
 	const UTempoSensorsSettings* TempoSensorsSettings = GetDefault<UTempoSensorsSettings>();
@@ -3282,13 +3306,7 @@ void UTempoCamera::ApplyDepthEnabled()
 	{
 		if (Tile.bActive)
 		{
-			SetTileDepthEnabled(Tile, bDepthEnabled);
-			UTempoSceneCaptureComponent2D::ApplyDistortionMapToMaterial(Tile.PostProcessMaterialInstance, Tile.DistortionMap);
-			// SetTileDepthEnabled swaps the parent material on a depth toggle and so builds a
-			// fresh MID; re-push the tile's tan-bounds and filter type, which would otherwise sit
-			// at the material's defaults and break radial-distance depth on off-axis tiles.
-			ApplyTileMaterialParams(Tile);
-			ApplyTilePostProcess(Tile);
+			ApplyTileDepthEnabled(Tile);
 		}
 	}
 
