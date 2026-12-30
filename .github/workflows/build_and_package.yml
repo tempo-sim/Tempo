@@ -23,7 +23,8 @@
 #   in order to build the project there, we change their permissions to the match those of the user in the container.
 # - Git does not store file timestamps, so the modification timestamps of the source files will be the time they were
 #   checked out (during a run of this workflow). This will invalidate the build cache. So we overwrite the modification
-#   timestamps with the time the files were committed.
+#   timestamps with the time the files were committed, except for files that differ from those the cache was built
+#   from, which must be rebuilt whenever they were committed.
 # ======
 
 name: Build and Package an Unreal Project Using Tempo
@@ -364,17 +365,37 @@ jobs:
       run: |
         # The modification timestamps are recreated on checkout. This overwrites them with their respective commit dates
         # so that the cached results in the Intermediate folder will be considered valid during the build.
-        cd ${{ github.workspace }}/${{ inputs.project_root }}
-        git ls-files | while read file; do
-          timestamp=$(git log -1 --format=%cd --date=iso "$file")
-          touch -d "$timestamp" "$file"
-        done
+        #
+        # A commit date alone can't say whether the cache was built from this version of a file: a PR's change is
+        # older than a cache built from main after the PR's last commit, and the build would then reuse the objects
+        # compiled from main's version. So the cache carries a list of the sources it was built from, and a file that
+        # is not on it with the same contents is dated now. A cache with no list vouches for nothing: every file is
+        # dated now, and the next build of the cache branch saves one with a list.
+        set -o pipefail
+        export LC_ALL=C
+        lists="${{ github.workspace }}/${{ inputs.project_root }}/Intermediate/CachedSources"
+        mkdir -p "$lists"
+        fixup_timestamps() {
+          cd "$1"
+          local cached="$lists/$2" current="$RUNNER_TEMP/$2"
+          git ls-files | while read file; do
+            timestamp=$(git log -1 --format=%cd --date=iso "$file")
+            touch -d "$timestamp" "$file"
+          done
+          # Each file's mode, blob and path, NUL-terminated.
+          git ls-files --stage -z | sort -z > "$current"
+          if [ ! -f "$cached" ]; then
+            echo "$1: the build cache does not list its sources (or there is no cache). Dating every file now."
+            : > "$cached"
+          fi
+          comm -z -13 "$cached" "$current" | cut -z -f2- > "$current.changed"
+          echo "$1: $(tr -cd '\0' < "$current.changed" | wc -c) files differ from the build cache's."
+          xargs -0 -r touch -c -- < "$current.changed"
+          mv "$current" "$cached"
+        }
+        fixup_timestamps "${{ github.workspace }}/${{ inputs.project_root }}" project
         # Same for Tempo source files
-        cd ${{ github.workspace }}/${{ inputs.tempo_root }}
-        git ls-files | while read file; do
-          timestamp=$(git log -1 --format=%cd --date=iso "$file")
-          touch -d "$timestamp" "$file"
-        done
+        fixup_timestamps "${{ github.workspace }}/${{ inputs.tempo_root }}" tempo
         # Set the permissions of the source files such that they can be accessed in the docker container.
         sudo chown -R 1000:1000 ${{ github.workspace }}/${{ inputs.project_root }}
         sudo chmod -R 755 ${{ github.workspace }}/${{ inputs.project_root }}
