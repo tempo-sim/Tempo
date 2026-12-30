@@ -58,7 +58,7 @@ protected:
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
 };
 
-// sensor.lidar.tempo_ray_cast
+// sensor.lidar.tempo
 UCLASS()
 class TEMPOCARLABRIDGE_API ATempoCarlaLidar : public ARayCastLidar
 {

@@ -13,15 +13,10 @@
 namespace
 {
 	// The definition of a CARLA sensor (sensor.camera.rgb) as one of Tempo's (sensor.camera.tempo_rgb).
-	FActorDefinition MakeTempoDefinition(FActorDefinition Definition)
+	FActorDefinition MakeTempoDefinition(FActorDefinition Definition, const TCHAR* TempoId)
 	{
 		const FString CarlaId = Definition.Id;
-		FString Prefix, Name;
-		if (!CarlaId.Split(TEXT("."), &Prefix, &Name, ESearchCase::CaseSensitive, ESearchDir::FromEnd))
-		{
-			return Definition;
-		}
-		Definition.Id = Prefix + TEXT(".tempo_") + Name;
+		Definition.Id = TempoId;
 		// Clients find sensors by these ("sensor,camera,rgb") as well as by name.
 		Definition.Tags = Definition.Id.Replace(TEXT("."), TEXT(","));
 		for (FActorVariation& Variation : Definition.Variations)
@@ -43,10 +38,10 @@ TArray<FActorDefinition> ATempoCarlaSensorFactory::GetDefinitions()
 {
 	const bool bReplaceCarlaSensors = GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors();
 	TArray<FActorDefinition> Definitions;
-	auto AddSensor = [&Definitions, bReplaceCarlaSensors](FActorDefinition Definition, UClass* Class)
+	auto AddSensor = [&Definitions, bReplaceCarlaSensors](FActorDefinition Definition, const TCHAR* TempoId, UClass* Class)
 	{
 		Definition.Class = Class;
-		Definitions.Add(MakeTempoDefinition(Definition));
+		Definitions.Add(MakeTempoDefinition(Definition, TempoId));
 		if (bReplaceCarlaSensors)
 		{
 			// CARLA keeps the class to spawn by name, so the last to give a name decides, whichever of
@@ -54,9 +49,9 @@ TArray<FActorDefinition> ATempoCarlaSensorFactory::GetDefinitions()
 			Definitions.Add(MoveTemp(Definition));
 		}
 	};
-	AddSensor(ASceneCaptureCamera::GetSensorDefinition(), ATempoCarlaCamera::StaticClass());
-	AddSensor(ADepthCamera::GetSensorDefinition(), ATempoCarlaDepthCamera::StaticClass());
-	AddSensor(ARayCastLidar::GetSensorDefinition(), ATempoCarlaLidar::StaticClass());
+	AddSensor(ASceneCaptureCamera::GetSensorDefinition(), TEXT("sensor.camera.tempo_rgb"), ATempoCarlaCamera::StaticClass());
+	AddSensor(ADepthCamera::GetSensorDefinition(), TEXT("sensor.camera.tempo_depth"), ATempoCarlaDepthCamera::StaticClass());
+	AddSensor(ARayCastLidar::GetSensorDefinition(), TEXT("sensor.lidar.tempo"), ATempoCarlaLidar::StaticClass());
 	return Definitions;
 }
 

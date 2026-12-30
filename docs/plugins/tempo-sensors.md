@@ -396,8 +396,8 @@ Camera->RequestMeasurement(MoveTemp(Request));
 ```
 
 A request is answered once, by the next capture. A sensor captures at its `RateHz` while anything is
-requested of it. To decide when instead, clear `bCaptureOnTimer` before the sensor is activated and call
-`TriggerCapture`, which captures at the end of the current frame.
+requested of it. To decide when instead, derive from the sensor, override `ShouldManageOwnTimer` to return
+false, and call `TriggerCapture`, which captures at the end of the current frame.
 `UTempoSensorServiceSubsystem::FlushMeasurements`, called from `OnCapturesSubmitted`, then waits for the
 GPU and answers within the same frame. [TempoCarlaBridge](tempo-carla-bridge.md) is a complete example.
 

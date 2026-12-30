@@ -3,10 +3,7 @@
 #include "TempoSceneCaptureComponent2D.h"
 
 #include "TempoSensors.h"
-#include "TempoSensorsProtoMeasurements.h"
 #include "TempoSensorsSettings.h"
-
-#include "TempoSensors/Common.pb.h"
 
 #include "TempoCoreSettings.h"
 #include "TempoCoreUtils.h"
@@ -161,11 +158,6 @@ FTempoMeasurementHeader FTextureRead::MakeMeasurementHeader(double TransmissionT
 	return Header;
 }
 
-void FTextureRead::ExtractMeasurementHeader(float TransmissionTime, TempoSensors::MeasurementHeader* MeasurementHeaderOut) const
-{
-	TempoSensorsProto::ToProto(MakeMeasurementHeader(TransmissionTime), *MeasurementHeaderOut);
-}
-
 UTempoSceneCaptureComponent2D::UTempoSceneCaptureComponent2D()
 {
 	PrimaryComponentTick.bStartWithTickEnabled = false;
@@ -196,7 +188,7 @@ void UTempoSceneCaptureComponent2D::Activate(bool bReset)
 	if (UTempoCoreUtils::IsGameWorld(this))
 	{
 		InitRenderTarget();
-		if (bCaptureOnTimer && ShouldManageOwnTimer())
+		if (ShouldManageOwnTimer())
 		{
 			RestartCaptureTimer();
 		}
@@ -824,11 +816,6 @@ float GetFirstCaptureDelay(const UWorld* World, float RateHz)
 }
 }
 
-void UTempoSceneCaptureComponent2D::TriggerCapture()
-{
-	OnCaptureTimer();
-}
-
 void UTempoSceneCaptureComponent2D::RestartCaptureTimer()
 {
 	UWorld* World = GetWorld();
@@ -841,7 +828,7 @@ void UTempoSceneCaptureComponent2D::RestartCaptureTimer()
 
 void UTempoSceneCaptureComponent2D::OnCaptureTimerFired()
 {
-	OnCaptureTimer();
+	TriggerCapture();
 
 	UWorld* World = GetWorld();
 	if ((World->IsGameWorld() && GetDefault<UTempoCoreSettings>()->GetTimeMode() == ETimeMode::FixedStep)
@@ -851,7 +838,7 @@ void UTempoSceneCaptureComponent2D::OnCaptureTimerFired()
 	}
 }
 
-void UTempoSceneCaptureComponent2D::OnCaptureTimer()
+void UTempoSceneCaptureComponent2D::TriggerCapture()
 {
 	if (!HasPendingRequests())
 	{

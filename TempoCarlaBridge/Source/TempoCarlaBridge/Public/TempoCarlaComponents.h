@@ -19,13 +19,15 @@ class TEMPOCARLABRIDGE_API UTempoCarlaCameraComponent : public UTempoCamera
 	GENERATED_BODY()
 
 public:
-	UTempoCarlaCameraComponent();
-
 	// Takes the CARLA camera's image size and field of view.
 	void Configure(const ASceneCaptureSensor& Sensor);
 
 	// Takes the post-process settings the CARLA camera overrides. Once it has begun play, when they are final.
 	void ApplyPostProcess(const ASceneCaptureSensor& Sensor);
+
+protected:
+	// CARLA decides when this captures.
+	virtual bool ShouldManageOwnTimer() const override { return false; }
 };
 
 // A TempoLidar with a CARLA lidar's beams. It scans the whole horizontal field of view every time.
@@ -35,7 +37,9 @@ class TEMPOCARLABRIDGE_API UTempoCarlaLidarComponent : public UTempoLidar
 	GENERATED_BODY()
 
 public:
-	UTempoCarlaLidarComponent();
-
 	void Configure(const FLidarDescription& Description);
+
+protected:
+	// CARLA decides when this captures.
+	virtual bool ShouldManageOwnTimer() const override { return false; }
 };

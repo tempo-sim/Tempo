@@ -215,6 +215,8 @@ void ATempoCarlaLidar::SendData(const float DeltaTime)
 
 	FLidarScanRequest Request;
 	Request.bExcludeLabels = true;
+	// CARLA's intensity is worked out from the distance.
+	Request.bExcludeReflectivities = Effects.bUseCarlaIntensity;
 	Request.Respond = [this, CaptureId = FCaptureId(*this), Context, NumChannels, EndAngle,
 		Scan = MakeShared<FPendingScan>(NumChannels, Sweep, Effects)](const FTempoLidarSegment& Segment, const FTempoMeasurementStatus& Status)
 	{
