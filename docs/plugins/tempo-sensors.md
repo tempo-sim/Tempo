@@ -226,12 +226,9 @@ convention so client-side point-cloud math renders right-handed Z-up directly.
 
 ### Skip materials for a lidar whose clients read only ranges { #range-only-lidar }
 
-A client that reads neither labels nor reflectivities can say so, and the lidar then stops rendering
-after the depth pass:
-
-```python
-stream_lidar_scans(owner="Car", sensor="Lidar", exclude_labels=True, exclude_reflectivities=True)
-```
+A client that reads neither labels nor reflectivities can say so by setting `exclude_labels` and
+`exclude_reflectivities` in its `LidarScanRequest`, and the lidar then stops rendering after the depth
+pass.
 
 This needs all of the following. Otherwise the lidar renders as usual:
 
