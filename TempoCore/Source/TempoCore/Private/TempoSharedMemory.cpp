@@ -52,7 +52,13 @@ namespace
 	constexpr uint64 SegmentMagic = 0x4d48534f504d4554ull; // "TEMPOSHM"
 	constexpr uint64 RefMagic = 0x4645524f504d4554ull;     // "TEMPOREF"
 	constexpr uint32 LayoutVersion = 1;
-	constexpr uint64 SegmentHeaderSize = 64;
+	constexpr uint64 SegmentHeaderSize = 128;
+	constexpr uint64 AttachedOffset = 24;
+	constexpr uint64 NextStateOffset = 40;
+	constexpr uint64 NextSizeOffset = 48;
+	constexpr uint64 NextNameOffset = 56;
+	constexpr int32 NextAnnounced = 1;
+	constexpr int32 NextRefused = 2;
 	constexpr uint64 SlotEntrySize = 16;
 	constexpr uint64 PayloadAlignment = 64;
 	constexpr uint64 SlotSizeGranularity = 64 * 1024;
@@ -181,7 +187,20 @@ struct FTempoSharedMemoryStream::FSegment
 
 	bool IsAttached() const
 	{
-		return FPlatformAtomics::AtomicRead(reinterpret_cast<volatile const int32*>(Base + 24)) != 0;
+		return FPlatformAtomics::AtomicRead(reinterpret_cast<volatile const int32*>(Base + AttachedOffset)) != 0;
+	}
+
+	volatile int32* NextState() const
+	{
+		return reinterpret_cast<volatile int32*>(Base + NextStateOffset);
+	}
+
+	// Names the segment that is to replace this one, for the client to map.
+	void AnnounceNext(const FSegment& Next) const
+	{
+		Put<uint64>(Base, NextSizeOffset, Next.Size);
+		FMemory::Memcpy(Base + NextNameOffset, Next.Name, MaxNameLength);
+		FPlatformAtomics::AtomicStore(NextState(), NextAnnounced);
 	}
 
 	volatile int32* SlotState(uint32 Slot) const
@@ -379,15 +398,16 @@ TUniquePtr<FTempoSharedMemoryStream> FTempoSharedMemoryStream::Create(const goog
 	}
 	if (!Fields.IsEmpty())
 	{
-		return TUniquePtr<FTempoSharedMemoryStream>(new FTempoSharedMemoryStream(MoveTemp(Fields), MoveTemp(CppTypes)));
+		return TUniquePtr<FTempoSharedMemoryStream>(new FTempoSharedMemoryStream(MoveTemp(Fields), MoveTemp(CppTypes),
+			FString(UTF8_TO_TCHAR(std::string(Descriptor->full_name()).c_str()))));
 	}
 #endif
 	return nullptr;
 }
 
 FTempoSharedMemoryStream::FTempoSharedMemoryStream(TArray<const google::protobuf_tempo::FieldDescriptor*>&& BytesFieldsIn,
-	TMap<const google::protobuf_tempo::FieldDescriptor*, int32>&& CppTypesIn)
-	: BytesFields(MoveTemp(BytesFieldsIn)), CppTypes(MoveTemp(CppTypesIn))
+	TMap<const google::protobuf_tempo::FieldDescriptor*, int32>&& CppTypesIn, const FString& MessageNameIn)
+	: BytesFields(MoveTemp(BytesFieldsIn)), CppTypes(MoveTemp(CppTypesIn)), MessageName(MessageNameIn)
 {
 }
 
@@ -397,7 +417,7 @@ void FTempoSharedMemoryStream::Close()
 {
 	bClosed = true;
 	Current.Reset();
-	Retired.Reset();
+	Next.Reset();
 }
 
 void FTempoSharedMemoryStream::Announce(grpc::ServerContext& Context)
@@ -427,52 +447,49 @@ bool FTempoSharedMemoryStream::GetFirstSegment(std::string& Name, uint64& Size) 
 	return true;
 }
 
-void FTempoSharedMemoryStream::ReleaseAttachedSegments()
+void FTempoSharedMemoryStream::UpdateSegments()
 {
-	if (Current && Current->IsAttached())
+	if (!bClientAttached && Current && Current->IsAttached())
 	{
 		bClientAttached = true;
-		if (!Current->bUnlinked)
-		{
-			Current->Unlink();
-		}
+		Current->Unlink();
+		UE_LOG(LogTempoCore, Log, TEXT("A client on this machine is receiving %s messages through shared memory (%.1f MB)."),
+			*MessageName, Current->Size / 1.e6);
 	}
-	// The client maps a segment the first time a reference names it, so once it has attached it holds its own
-	// mapping and needs neither the name nor ours.
-	if (Retired.RemoveAll([](const TUniquePtr<FSegment>& Segment) { return Segment->IsAttached(); }) > 0)
+	if (!Next)
 	{
-		bClientAttached = true;
+		return;
+	}
+	if (Next->IsAttached())
+	{
+		// The client has its own mapping of the segment this replaces, for the messages still on their way.
+		Current = MoveTemp(Next);
+		Current->Unlink();
+		NextSlot = 0;
+	}
+	else if (FPlatformAtomics::AtomicRead(Current->NextState()) == NextRefused)
+	{
+		FailedSlotSize = Next->SlotSize;
+		UE_LOG(LogTempoCore, Warning, TEXT("A client could not map a larger shared-memory segment (%.1f MB) for its %s stream. ")
+			TEXT("Messages that need it go inline."), Next->Size / 1.e6, *MessageName);
+		Next.Reset();
 	}
 }
 
-FTempoSharedMemoryStream::FSegment* FTempoSharedMemoryStream::EnsureSegment(uint64 SlotSize)
+TUniquePtr<FTempoSharedMemoryStream::FSegment> FTempoSharedMemoryStream::MakeSegment(uint64 SlotSize)
 {
-	if (Current && Current->SlotSize >= SlotSize)
-	{
-		return Current.Get();
-	}
-	const uint64 NewSlotSize = AlignUp(SlotSize, SlotSizeGranularity);
-	if (NewSlotSize >= FailedSlotSize)
+	const uint64 AlignedSlotSize = AlignUp(SlotSize, SlotSizeGranularity);
+	if (AlignedSlotSize >= FailedSlotSize)
 	{
 		return nullptr;
 	}
 	const uint32 SlotCount = static_cast<uint32>(FMath::Clamp(CVarSharedMemorySlots.GetValueOnAnyThread(), 1, 64));
-	TUniquePtr<FSegment> Segment = FSegment::Make(SlotCount, NewSlotSize);
+	TUniquePtr<FSegment> Segment = FSegment::Make(SlotCount, AlignedSlotSize);
 	if (!Segment)
 	{
-		FailedSlotSize = NewSlotSize;
-		return nullptr;
+		FailedSlotSize = AlignedSlotSize;
 	}
-	if (Current)
-	{
-		if (!Current->IsAttached())
-		{
-			Retired.Add(MoveTemp(Current));
-		}
-	}
-	Current = MoveTemp(Segment);
-	NextSlot = 0;
-	return Current.Get();
+	return Segment;
 }
 
 bool FTempoSharedMemoryStream::Encode(const google::protobuf_tempo::Message& Response, google::protobuf_tempo::Message& Envelope)
@@ -482,7 +499,7 @@ bool FTempoSharedMemoryStream::Encode(const google::protobuf_tempo::Message& Res
 	{
 		return false;
 	}
-	ReleaseAttachedSegments();
+	UpdateSegments();
 
 	const FReflection* Reflection = Response.GetReflection();
 	const uint64 MinBytes = static_cast<uint64>(FMath::Max(CVarSharedMemoryMinBytes.GetValueOnAnyThread(), RefSize + 1));
@@ -505,18 +522,27 @@ bool FTempoSharedMemoryStream::Encode(const google::protobuf_tempo::Message& Res
 	// payloads throughout, with nothing lost.
 	if (!bAnnounced && !Current)
 	{
-		EnsureSegment(FMath::Max<uint64>(SlotBytes, 1));
+		Current = MakeSegment(FMath::Max<uint64>(SlotBytes, 1));
 	}
 	if (!bClientAttached || Payloads.IsEmpty())
 	{
 		return false;
 	}
 
-	FSegment* Segment = EnsureSegment(SlotBytes);
-	if (!Segment)
+	if (SlotBytes > Current->SlotSize)
 	{
+		// Inline until the client has mapped a segment it fits in.
+		if (!Next)
+		{
+			Next = MakeSegment(SlotBytes);
+			if (Next)
+			{
+				Current->AnnounceNext(*Next);
+			}
+		}
 		return false;
 	}
+	FSegment* const Segment = Current.Get();
 	int64 Slot = INDEX_NONE;
 	for (uint32 Probe = 0; Probe < Segment->SlotCount; ++Probe)
 	{

@@ -124,11 +124,6 @@ namespace
 		uint8* Base = nullptr;
 		uint64 Size = 0;
 
-		explicit FClientMapping(const FRef& Ref)
-			: FClientMapping(std::string(TCHAR_TO_UTF8(*Ref.Name)), Ref.SegmentSize)
-		{
-		}
-
 		FClientMapping(const std::string& Name, uint64 SegmentSize)
 		{
 			Base = MapSegment(Name, SegmentSize);
@@ -154,17 +149,35 @@ namespace
 
 		int32 SlotState(uint32 Slot) const
 		{
-			return FPlatformAtomics::AtomicRead(reinterpret_cast<volatile const int32*>(Base + 64 + Slot * 16));
+			return FPlatformAtomics::AtomicRead(reinterpret_cast<volatile const int32*>(Base + 128 + Slot * 16));
 		}
 
 		uint64 SlotSequence(uint32 Slot) const
 		{
-			return Read<uint64>(Base, 64 + Slot * 16 + 8);
+			return Read<uint64>(Base, 128 + Slot * 16 + 8);
 		}
 
 		void Free(uint32 Slot) const
 		{
-			FPlatformAtomics::AtomicStore(reinterpret_cast<volatile int32*>(Base + 64 + Slot * 16), 0);
+			FPlatformAtomics::AtomicStore(reinterpret_cast<volatile int32*>(Base + 128 + Slot * 16), 0);
+		}
+
+		// The segment this one's header names to replace it, mapped and marked attached. Null if it names none.
+		TUniquePtr<FClientMapping> AttachNext(FString& Name) const
+		{
+			if (Read<uint32>(Base, 40) != 1)
+			{
+				return nullptr;
+			}
+			const std::string NextName(reinterpret_cast<const char*>(Base + 56));
+			Name = FString(UTF8_TO_TCHAR(NextName.c_str()));
+			return MakeUnique<FClientMapping>(NextName, Read<uint64>(Base, 48));
+		}
+
+		// Says, as a client does, that the segment this one's header names could not be mapped.
+		void RefuseNext() const
+		{
+			FPlatformAtomics::AtomicStore(reinterpret_cast<volatile int32*>(Base + 40), 2);
 		}
 	};
 
@@ -279,26 +292,35 @@ bool FTempoSharedMemoryResizeTest::RunTest(const FString& Parameters)
 	uint64 FirstSize;
 	TestFalse(TEXT("once the client attaches, the segment is no longer announced"), Stream->GetFirstSegment(FirstName, FirstSize));
 
-	TempoSensors::LidarScanSegment Small, Large;
+	if (!Attached || !Attached->Base)
+	{
+		return false;
+	}
+
+	TempoSensors::LidarScanSegment Small, Large, Between;
 	TestTrue(TEXT("a small scan is encoded"), Stream->Encode(SmallScan, Small));
 	const TempoSensors::LidarScanSegment LargeScan = MakeScan(256 * 1024, 2);
-	TestTrue(TEXT("a larger one is encoded without a new handshake"), Stream->Encode(LargeScan, Large));
+	TestFalse(TEXT("a larger one goes inline until the client has the new segment"), Stream->Encode(LargeScan, Large));
+	TestTrue(TEXT("while one that fits still uses the old"), Stream->Encode(SmallScan, Between));
 
-	FRef SmallRef, LargeRef;
-	ParseRef(Small.distances_m(), SmallRef);
-	ParseRef(Large.distances_m(), LargeRef);
-	TestNotEqual(TEXT("the larger one is in a new segment"), LargeRef.Name, SmallRef.Name);
-	TestFalse(TEXT("the attached segment's name is gone"), SegmentNameExists(SmallRef.Name));
-	TestTrue(TEXT("the new segment's is there for the client to open"), SegmentNameExists(LargeRef.Name));
-
-	const FClientMapping LargeMapping(LargeRef);
-	if (TestNotNull(TEXT("the new segment can be mapped"), LargeMapping.Base))
+	FString LargeName;
+	const TUniquePtr<FClientMapping> LargeMapping = Attached->AttachNext(LargeName);
+	if (!TestNotNull(TEXT("the old segment names the new one"), LargeMapping.Get()) || !TestNotNull(TEXT("which can be mapped"), LargeMapping->Base))
 	{
-		TestTrue(TEXT("and holds the larger payload"), LargeMapping.Payload(LargeRef) == LargeScan.distances_m());
+		return false;
 	}
-	TempoSensors::LidarScanSegment Next;
-	Stream->Encode(LargeScan, Next);
-	TestFalse(TEXT("once attached, its name is gone too"), SegmentNameExists(LargeRef.Name));
+	TestTrue(TEXT("once attached, the larger one is encoded"), Stream->Encode(LargeScan, Large));
+
+	FRef SmallRef, BetweenRef, LargeRef;
+	ParseRef(Small.distances_m(), SmallRef);
+	ParseRef(Between.distances_m(), BetweenRef);
+	ParseRef(Large.distances_m(), LargeRef);
+	TestEqual(TEXT("the small ones are in the old segment"), BetweenRef.Name, SmallRef.Name);
+	TestEqual(TEXT("the larger one is in the new"), LargeRef.Name, LargeName);
+	TestTrue(TEXT("which holds its payload"), LargeMapping->Payload(LargeRef) == LargeScan.distances_m());
+	TestTrue(TEXT("the client can still read what was sent before the move"), Attached->Payload(BetweenRef) == SmallScan.distances_m());
+	TestFalse(TEXT("the old segment's name is gone"), SegmentNameExists(SmallRef.Name));
+	TestFalse(TEXT("and the new one's"), SegmentNameExists(LargeRef.Name));
 	Stream->Close();
 	TempoSensors::LidarScanSegment AfterClose;
 	TestFalse(TEXT("a closed stream goes inline"), Stream->Encode(LargeScan, AfterClose));
@@ -323,12 +345,42 @@ bool FTempoSharedMemoryResizeFailureTest::RunTest(const FString& Parameters)
 	// A segment could be made now, so going inline means it was not tried.
 	TestFalse(TEXT("the next one goes inline without trying again"), Stream->Encode(LargeScan, Envelope));
 
-	FRef SmallRef, MediumRef;
+	if (!Attached || !Attached->Base)
+	{
+		return false;
+	}
+
 	TestTrue(TEXT("a scan that fits the current segment still uses it"), Stream->Encode(SmallScan, Envelope));
-	TestTrue(TEXT("by reference"), ParseRef(Envelope.distances_m(), SmallRef));
-	TestTrue(TEXT("a segment smaller than the one that failed is still tried"), Stream->Encode(MediumScan, Envelope));
-	TestTrue(TEXT("and used"), ParseRef(Envelope.distances_m(), MediumRef));
-	TestNotEqual(TEXT("in a segment of its own"), MediumRef.Name, SmallRef.Name);
+	TestFalse(TEXT("a segment smaller than the one that failed is still tried"), Stream->Encode(MediumScan, Envelope));
+	FString Name;
+	const TUniquePtr<FClientMapping> Medium = Attached->AttachNext(Name);
+	TestNotNull(TEXT("and announced"), Medium.Get());
+	TestTrue(TEXT("and used"), Stream->Encode(MediumScan, Envelope));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoSharedMemoryResizeRefusedTest, "Tempo.Sensors.SharedMemory.ResizeTheClientCannotMap", TempoSharedMemoryTestFlags)
+bool FTempoSharedMemoryResizeRefusedTest::RunTest(const FString& Parameters)
+{
+	TUniquePtr<FTempoSharedMemoryStream> Stream = FTempoSharedMemoryStream::Create(TempoSensors::LidarScanSegment::descriptor());
+	const TempoSensors::LidarScanSegment SmallScan = MakeScan(64 * 1024, 1);
+	const TempoSensors::LidarScanSegment LargeScan = MakeScan(256 * 1024, 2);
+	const TUniquePtr<FClientMapping> Attached = Handshake(*this, *Stream, SmallScan);
+	if (!Attached || !Attached->Base)
+	{
+		return false;
+	}
+
+	TempoSensors::LidarScanSegment Envelope;
+	TestFalse(TEXT("a larger scan goes inline"), Stream->Encode(LargeScan, Envelope));
+	const FString Refused(UTF8_TO_TCHAR(reinterpret_cast<const char*>(Attached->Base + 56)));
+	TestTrue(TEXT("a segment is there for it"), SegmentNameExists(Refused));
+	Attached->RefuseNext();
+	AddExpectedError(TEXT("could not map a larger shared-memory segment"));
+	TestFalse(TEXT("and still does once the client could not map it"), Stream->Encode(LargeScan, Envelope));
+	TestFalse(TEXT("and that segment is gone"), SegmentNameExists(Refused));
+	TestEqual(TEXT("and no other is made"), Read<uint32>(Attached->Base, 40), 2u);
+	TestTrue(TEXT("a scan that fits the first segment still uses it"), Stream->Encode(SmallScan, Envelope));
 	return true;
 }
 

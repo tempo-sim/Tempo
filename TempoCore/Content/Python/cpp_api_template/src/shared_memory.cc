@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <set>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -30,11 +32,31 @@ constexpr size_t kRefSize = 80;
 constexpr char kRefMagic[] = "TEMPOREF";
 constexpr char kSegmentMagic[] = "TEMPOSHM";
 constexpr uint32_t kVersion = 1;
-constexpr size_t kHeaderSize = 64;
+constexpr size_t kHeaderSize = 128;
 constexpr size_t kSlotEntrySize = 16;
 constexpr size_t kAttachedOffset = 24;
+// Where a segment's header names the larger one that is to replace it.
+constexpr size_t kNextStateOffset = 40;
+constexpr size_t kNextSizeOffset = 48;
+constexpr size_t kNextNameOffset = 56;
+constexpr uint32_t kNextAnnounced = 1;
+constexpr uint32_t kNextRefused = 2;
+constexpr size_t kMaxNameLength = 32;
 
-std::atomic<bool> g_unavailable{false};
+// The servers, by gRPC target, whose shared memory this process could not map.
+struct Unavailable {
+	std::mutex mutex;
+	std::set<std::string> servers;
+};
+Unavailable& unavailable() {
+	static Unavailable instance;
+	return instance;
+}
+
+std::string read_name(const uint8_t* at) {
+	const char* begin = reinterpret_cast<const char*>(at);
+	return std::string(begin, strnlen(begin, kMaxNameLength));
+}
 
 template <typename T>
 T read_le(const uint8_t* at) {
@@ -101,9 +123,12 @@ std::string metadata_value(const std::multimap<grpc::string_ref, grpc::string_re
 
 }  // namespace
 
-bool SharedMemoryReader::enabled() {
-	if (g_unavailable.load(std::memory_order_relaxed)) {
-		return false;
+bool SharedMemoryReader::enabled(const std::string& server) {
+	{
+		std::lock_guard<std::mutex> lock(unavailable().mutex);
+		if (unavailable().servers.count(server) != 0) {
+			return false;
+		}
 	}
 	const char* setting = std::getenv("TEMPO_SHARED_MEMORY");
 	return setting == nullptr || std::strcmp(setting, "0") != 0;
@@ -120,30 +145,58 @@ void SharedMemoryReader::close() {
 	segments_.clear();
 }
 
-const SharedMemoryReader::Segment* SharedMemoryReader::segment(const std::string& name, size_t size, std::string* error) {
-	for (const Segment& segment : segments_) {
-		if (segment.name == name) {
-			return &segment;
+const SharedMemoryReader::Segment* SharedMemoryReader::segment(const std::string& name) {
+	for (size_t i = 0; i < segments_.size(); ++i) {
+		if (segments_[i].name != name) {
+			continue;
 		}
+		// The server moves to a new segment only after its last message in the old one, so the older ones are
+		// done with.
+		for (size_t older = 0; older < i; ++older) {
+			unmap_segment(segments_[older].base, segments_[older].size);
+		}
+		segments_.erase(segments_.begin(), segments_.begin() + static_cast<std::ptrdiff_t>(i));
+		return &segments_.front();
 	}
+	return nullptr;
+}
+
+bool SharedMemoryReader::attach_segment(const std::string& name, size_t size, std::string* error) {
 	if (size < kHeaderSize) {
 		*error = name + " is announced as too small for its header";
-		return nullptr;
+		return false;
 	}
 	uint8_t* base = map_segment(name, size, error);
 	if (base == nullptr) {
-		return nullptr;
+		return false;
 	}
 	if (std::memcmp(base, kSegmentMagic, 8) != 0 || read_le<uint32_t>(base + 8) != kVersion) {
 		unmap_segment(base, size);
 		*error = name + " has a layout this client does not know";
-		return nullptr;
+		return false;
 	}
-	store_release(reinterpret_cast<uint32_t*>(base + kAttachedOffset), 1u);
-	// A stream moves to a new segment only after its last message in the old one.
-	close();
 	segments_.push_back(Segment{name, base, size});
-	return &segments_.back();
+	store_release(reinterpret_cast<uint32_t*>(base + kAttachedOffset), 1u);
+	return true;
+}
+
+void SharedMemoryReader::attach_next() {
+	if (segments_.empty()) {
+		return;
+	}
+	uint8_t* const base = segments_.back().base;
+	uint32_t* const state = reinterpret_cast<uint32_t*>(base + kNextStateOffset);
+	if (load_acquire(state) != kNextAnnounced) {
+		return;
+	}
+	// The server uses it only once it is marked attached, and goes on sending what doesn't fit the current
+	// segment inline if it can't be mapped.
+	std::string error;
+	if (!attach_segment(read_name(base + kNextNameOffset), static_cast<size_t>(read_le<uint64_t>(base + kNextSizeOffset)), &error)) {
+		store_release(state, kNextRefused);
+		std::cerr << "Tempo could not map a larger shared-memory segment (" << error
+			<< "); payloads that need it arrive inline." << std::endl;
+	}
 }
 
 bool SharedMemoryReader::attach(const std::multimap<grpc::string_ref, grpc::string_ref>& initial_metadata) {
@@ -153,8 +206,11 @@ bool SharedMemoryReader::attach(const std::multimap<grpc::string_ref, grpc::stri
 	}
 	const size_t size = static_cast<size_t>(std::strtoull(metadata_value(initial_metadata, "tempo-shm-size").c_str(), nullptr, 10));
 	std::string error;
-	if (segment(name, size, &error) == nullptr) {
-		g_unavailable.store(true, std::memory_order_relaxed);
+	if (!attach_segment(name, size, &error)) {
+		{
+			std::lock_guard<std::mutex> lock(unavailable().mutex);
+			unavailable().servers.insert(server_);
+		}
 		std::cerr << "Tempo shared memory is unavailable (" << error << "); payloads arrive inline." << std::endl;
 		return false;
 	}
@@ -177,12 +233,11 @@ bool SharedMemoryReader::restore(const std::vector<std::string*>& fields, std::s
 		const uint64_t sequence = read_le<uint64_t>(ref + 16);
 		const uint64_t offset = read_le<uint64_t>(ref + 24);
 		const uint64_t length = read_le<uint64_t>(ref + 32);
-		const uint64_t size = read_le<uint64_t>(ref + 40);
-		const char* name_begin = reinterpret_cast<const char*>(ref + 48);
-		const std::string name(name_begin, strnlen(name_begin, 32));
+		const std::string name = read_name(ref + 48);
 
-		const Segment* mapped = segment(name, static_cast<size_t>(size), error);
+		const Segment* mapped = segment(name);
 		if (mapped == nullptr) {
+			*error = "a message refers to shared-memory segment " + name + ", which this client has not mapped";
 			return false;
 		}
 		const size_t entry = kHeaderSize + slot * kSlotEntrySize;
@@ -204,6 +259,7 @@ bool SharedMemoryReader::restore(const std::vector<std::string*>& fields, std::s
 	if (released != nullptr) {
 		store_release(released, 0u);
 	}
+	attach_next();
 	return true;
 }
 

@@ -2,8 +2,8 @@
 //
 // The C++ client's shared-memory transport against a rendering sim on this machine: streams one camera
 // through the generated wrapper, which asks for shared memory, and through the raw stub, which does
-// not, and compares the captures both received byte for byte. Not one of TestCppAPI.sh's groups, since
-// those run the sim without rendering; run it against a sim started with -RenderOffScreen.
+// not, and compares the captures both received byte for byte. Its own group because it needs a sim that
+// renders: TEMPO_SIM_RENDER=1 Scripts/TestCppAPI.sh shared_memory.
 
 #include <grpcpp/client_context.h>
 

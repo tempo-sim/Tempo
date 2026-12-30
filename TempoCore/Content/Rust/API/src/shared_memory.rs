@@ -11,10 +11,11 @@
 //!
 //! `TEMPO_SHARED_MEMORY=0` turns it off. If the announced segment cannot be mapped (a client in a
 //! container without the sim's `/dev/shm`, say), the server goes on sending every payload inline,
-//! and no later stream in this process asks again.
+//! and no later stream from that server asks again in this process.
 
+use std::collections::HashSet;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use tonic::codec::{Codec, DecodeBuf, Decoder, ProstCodec};
@@ -27,27 +28,35 @@ pub trait SharedMemoryMessage {
     fn shared_memory_fields(&mut self) -> Vec<&mut Vec<u8>>;
 }
 
-static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
+/// The servers, by gRPC target, whose shared memory this process could not map.
+static UNAVAILABLE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 const REF_SIZE: usize = 80;
 const REF_MAGIC: &[u8; 8] = b"TEMPOREF";
 const SEGMENT_MAGIC: &[u8; 8] = b"TEMPOSHM";
 const VERSION: u32 = 1;
-const HEADER_SIZE: usize = 64;
+const HEADER_SIZE: usize = 128;
 const SLOT_ENTRY_SIZE: usize = 16;
 const ATTACHED_OFFSET: usize = 24;
+// Where a segment's header names the larger one that is to replace it.
+const NEXT_STATE_OFFSET: usize = 40;
+const NEXT_SIZE_OFFSET: usize = 48;
+const NEXT_NAME_OFFSET: usize = 56;
+const NEXT_ANNOUNCED: u32 = 1;
+const NEXT_REFUSED: u32 = 2;
+const MAX_NAME_LENGTH: usize = 32;
 
-/// Whether new streams ask for shared memory.
-pub fn enabled() -> bool {
+/// Whether new streams from the server at this gRPC target ask for shared memory.
+pub fn enabled(server: &str) -> bool {
     cfg!(any(unix, windows))
         && std::env::var("TEMPO_SHARED_MEMORY").map(|v| v != "0").unwrap_or(true)
-        && !UNAVAILABLE.load(Ordering::Relaxed)
+        && !UNAVAILABLE.lock().unwrap().as_ref().is_some_and(|servers| servers.contains(server))
 }
 
-/// The request metadata that asks for shared memory, if this process may.
-pub fn request<T>(message: T) -> tonic::Request<T> {
+/// A request to the server at this gRPC target, with the metadata that asks for shared memory if it may.
+pub fn request<T>(message: T, server: &str) -> tonic::Request<T> {
     let mut request = tonic::Request::new(message);
-    if enabled() {
+    if enabled(server) {
         request
             .metadata_mut()
             .insert("tempo-shm", tonic::metadata::MetadataValue::from_static("1"));
@@ -61,6 +70,12 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+
+fn name_at(bytes: &[u8], offset: usize) -> String {
+    let name = &bytes[offset..offset + MAX_NAME_LENGTH];
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).into_owned()
 }
 
 #[cfg(any(unix, windows))]
@@ -145,6 +160,7 @@ mod segment {
     }
 
     impl Segment {
+        /// Maps a segment. The server uses it once `mark_attached` has told it so.
         pub fn open(name: &str, size: usize) -> Result<Segment, String> {
             if size < HEADER_SIZE {
                 return Err(format!("{name} is announced as {size} bytes, too small for its header"));
@@ -154,8 +170,11 @@ mod segment {
             if &header[0..8] != SEGMENT_MAGIC || u32_at(header, 8) != VERSION {
                 return Err(format!("{name} has a layout this client does not know"));
             }
-            segment.atomic(ATTACHED_OFFSET).store(1, Ordering::Release);
             Ok(segment)
+        }
+
+        pub fn mark_attached(&self) {
+            self.atomic(ATTACHED_OFFSET).store(1, Ordering::Release);
         }
 
         pub fn bytes(&self, offset: usize, length: usize) -> &[u8] {
@@ -179,13 +198,24 @@ mod segment {
 }
 
 /// Puts one stream's shared-memory payloads back into its messages.
-#[derive(Default)]
 pub struct Reader {
+    server: String,
+    /// Oldest first. More than one only while messages sent before a move to a larger segment may still be
+    /// on their way.
     #[cfg(any(unix, windows))]
     segments: Vec<(String, segment::Segment)>,
 }
 
 impl Reader {
+    /// A reader of a stream from the server at this gRPC target.
+    pub fn new(server: String) -> Self {
+        Self {
+            server,
+            #[cfg(any(unix, windows))]
+            segments: Vec::new(),
+        }
+    }
+
     /// Maps the segment the server announced in the call's initial metadata, if it announced one.
     /// Returns whether this client can now receive payloads through shared memory.
     pub fn attach(&mut self, metadata: &tonic::metadata::MetadataMap) -> bool {
@@ -197,31 +227,59 @@ impl Reader {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(0);
-        match self.segment(name, size) {
-            Ok(_) => true,
+        match self.attach_segment(name, size) {
+            Ok(()) => true,
             Err(e) => {
-                UNAVAILABLE.store(true, Ordering::Relaxed);
-                eprintln!("Tempo shared memory is unavailable ({}); payloads arrive inline.", e.message());
+                UNAVAILABLE.lock().unwrap().get_or_insert_with(HashSet::new).insert(self.server.clone());
+                eprintln!("Tempo shared memory is unavailable ({e}); payloads arrive inline.");
                 false
             }
         }
     }
 
+    /// Maps a segment and tells the server so.
     #[cfg(any(unix, windows))]
-    fn segment(&mut self, name: &str, size: usize) -> Result<&segment::Segment, Status> {
-        if let Some(index) = self.segments.iter().position(|(n, _)| n == name) {
-            return Ok(&self.segments[index].1);
-        }
-        let segment = segment::Segment::open(name, size).map_err(Status::unavailable)?;
-        // A stream moves to a new segment only after its last message in the old one.
-        self.segments.clear();
+    fn attach_segment(&mut self, name: &str, size: usize) -> Result<(), String> {
+        let segment = segment::Segment::open(name, size)?;
+        segment.mark_attached();
         self.segments.push((name.to_string(), segment));
-        Ok(&self.segments[0].1)
+        Ok(())
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn segment(&mut self, _name: &str, _size: usize) -> Result<(), Status> {
-        Err(Status::unavailable("no shared memory on this platform"))
+    fn attach_segment(&mut self, _name: &str, _size: usize) -> Result<(), String> {
+        Err("no shared memory on this platform".to_string())
+    }
+
+    /// Maps the larger segment the newest one names, if it names one. The server uses it only once it is
+    /// marked attached, and goes on sending what doesn't fit the current segment inline if it can't be mapped.
+    #[cfg(any(unix, windows))]
+    fn attach_next(&mut self) {
+        let Some((_, newest)) = self.segments.last() else {
+            return;
+        };
+        if newest.atomic(NEXT_STATE_OFFSET).load(Ordering::Acquire) != NEXT_ANNOUNCED {
+            return;
+        }
+        let size = u64_at(newest.bytes(NEXT_SIZE_OFFSET, 8), 0) as usize;
+        let name = name_at(newest.bytes(NEXT_NAME_OFFSET, MAX_NAME_LENGTH), 0);
+        if let Err(e) = self.attach_segment(&name, size) {
+            if let Some((_, newest)) = self.segments.last() {
+                newest.atomic(NEXT_STATE_OFFSET).store(NEXT_REFUSED, Ordering::Release);
+            }
+            eprintln!("Tempo could not map a larger shared-memory segment ({e}); payloads that need it arrive inline.");
+        }
+    }
+
+    /// The mapped segment of this name, after dropping the older ones: the server moves to a new segment
+    /// only after its last message in the old one.
+    #[cfg(any(unix, windows))]
+    fn segment(&mut self, name: &str) -> Result<&segment::Segment, Status> {
+        let index = self.segments.iter().position(|(n, _)| n == name).ok_or_else(|| {
+            Status::internal(format!("a message refers to shared-memory segment {name}, which this client has not mapped"))
+        })?;
+        self.segments.drain(..index);
+        Ok(&self.segments[0].1)
     }
 
     /// Replaces each reference in message with the payload it names, and frees its slot.
@@ -243,13 +301,7 @@ impl Reader {
                 let sequence = u64_at(field, 16);
                 let offset = u64_at(field, 24) as usize;
                 let length = u64_at(field, 32) as usize;
-                let size = u64_at(field, 40) as usize;
-                let name_bytes = &field[48..80];
-                let name_end = name_bytes.iter().position(|&b| b == 0).unwrap_or(name_bytes.len());
-                let name = std::str::from_utf8(&name_bytes[..name_end])
-                    .map_err(|e| Status::internal(e.to_string()))?
-                    .to_string();
-                let segment = self.segment(&name, size)?;
+                let segment = self.segment(&name_at(field, 48))?;
                 let entry = HEADER_SIZE + slot * SLOT_ENTRY_SIZE;
                 let state = segment.atomic(entry).load(Ordering::Acquire);
                 let slot_sequence = u64_at(segment.bytes(entry, SLOT_ENTRY_SIZE), 8);
@@ -264,6 +316,7 @@ impl Reader {
             if let (Some(entry), Some((_, segment))) = (released, self.segments.first()) {
                 segment.atomic(entry).store(0, Ordering::Release);
             }
+            self.attach_next();
         }
         #[cfg(not(any(unix, windows)))]
         let _ = message;
@@ -345,7 +398,8 @@ mod tests {
 
     impl FakeServerSegment {
         fn new() -> Self {
-            let name = format!("/tempo.rs.{:x}", std::process::id());
+            static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let name = format!("/tempo.rs.{:x}.{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
             let size = 4096 + 2 * 65536;
             let c_name = std::ffi::CString::new(name.clone()).unwrap();
             unsafe {
@@ -355,7 +409,7 @@ mod tests {
                 assert_eq!(libc::ftruncate(fd, size as libc::off_t), 0);
                 let base = libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) as *mut u8;
                 libc::close(fd);
-                let header = std::slice::from_raw_parts_mut(base, 64);
+                let header = std::slice::from_raw_parts_mut(base, HEADER_SIZE);
                 header[0..8].copy_from_slice(SEGMENT_MAGIC);
                 header[8..12].copy_from_slice(&VERSION.to_le_bytes());
                 header[12..16].copy_from_slice(&2u32.to_le_bytes());
@@ -369,7 +423,7 @@ mod tests {
             let offset = 4096 + slot * 65536;
             unsafe {
                 std::slice::from_raw_parts_mut(self.base.add(offset), payload.len()).copy_from_slice(payload);
-                let entry = std::slice::from_raw_parts_mut(self.base.add(64 + slot * 16), 16);
+                let entry = std::slice::from_raw_parts_mut(self.base.add(HEADER_SIZE + slot * SLOT_ENTRY_SIZE), 16);
                 entry[8..16].copy_from_slice(&sequence.to_le_bytes());
                 entry[0..4].copy_from_slice(&1u32.to_le_bytes());
             }
@@ -385,6 +439,21 @@ mod tests {
             name.resize(32, 0);
             reference.extend_from_slice(&name);
             reference
+        }
+
+        /// Names the segment that is to replace this one.
+        fn announce_next(&self, name: &str, size: usize) {
+            let header = unsafe { std::slice::from_raw_parts_mut(self.base, HEADER_SIZE) };
+            header[NEXT_SIZE_OFFSET..NEXT_SIZE_OFFSET + 8].copy_from_slice(&(size as u64).to_le_bytes());
+            header[NEXT_NAME_OFFSET..NEXT_NAME_OFFSET + name.len()].copy_from_slice(name.as_bytes());
+            header[NEXT_STATE_OFFSET..NEXT_STATE_OFFSET + 4].copy_from_slice(&NEXT_ANNOUNCED.to_le_bytes());
+        }
+
+        fn metadata(&self) -> tonic::metadata::MetadataMap {
+            let mut metadata = tonic::metadata::MetadataMap::new();
+            metadata.insert("tempo-shm-segment", self.name.parse().unwrap());
+            metadata.insert("tempo-shm-size", self.size.to_string().parse().unwrap());
+            metadata
         }
 
         fn u32_at(&self, offset: usize) -> u32 {
@@ -408,22 +477,65 @@ mod tests {
         let payload: Vec<u8> = (0..50_000u32).map(|i| (i % 251) as u8).collect();
         let mut image = Image { data: server.write(1, 9, &payload) };
 
-        let mut metadata = tonic::metadata::MetadataMap::new();
-        metadata.insert("tempo-shm-segment", server.name.parse().unwrap());
-        metadata.insert("tempo-shm-size", server.size.to_string().parse().unwrap());
-        let mut reader = Reader::default();
-        assert!(reader.attach(&metadata));
+        let mut reader = Reader::new("test".into());
+        assert!(reader.attach(&server.metadata()));
         assert_eq!(server.u32_at(ATTACHED_OFFSET), 1);
 
         reader.restore(&mut image).unwrap();
         assert_eq!(image.data, payload);
-        assert_eq!(server.u32_at(64 + 16), 0, "the slot was not freed");
+        assert_eq!(server.u32_at(HEADER_SIZE + SLOT_ENTRY_SIZE), 0, "the slot was not freed");
     }
 
     #[test]
     fn an_inline_payload_is_left_alone() {
         let mut image = Image { data: vec![1u8; REF_SIZE] };
-        Reader::default().restore(&mut image).unwrap();
+        Reader::new("test".into()).restore(&mut image).unwrap();
         assert_eq!(image.data, vec![1u8; REF_SIZE]);
+    }
+
+    #[test]
+    fn a_larger_segment_is_attached_while_the_old_one_is_still_read() {
+        let (old, new) = (FakeServerSegment::new(), FakeServerSegment::new());
+        let mut reader = Reader::new("test".into());
+        assert!(reader.attach(&old.metadata()));
+        // Two messages on their way in the old segment when the new one is announced.
+        let mut messages = [Image { data: old.write(0, 1, b"first") }, Image { data: old.write(1, 2, b"second") }];
+        old.announce_next(&new.name, new.size);
+
+        for (message, payload) in messages.iter_mut().zip([&b"first"[..], b"second"]) {
+            reader.restore(message).unwrap();
+            assert_eq!(message.data, payload);
+            assert_eq!(new.u32_at(ATTACHED_OFFSET), 1);
+        }
+        let mut moved = Image { data: new.write(0, 3, b"third") };
+        reader.restore(&mut moved).unwrap();
+        assert_eq!(moved.data, b"third");
+        assert_eq!(reader.segments.len(), 1, "the old segment is still mapped");
+    }
+
+    #[test]
+    fn a_larger_segment_that_cannot_be_mapped_is_refused_and_the_stream_goes_on() {
+        let server = FakeServerSegment::new();
+        let mut reader = Reader::new("resize".into());
+        assert!(reader.attach(&server.metadata()));
+        server.announce_next("/tempo.rs.missing", 8192);
+
+        let mut message = Image { data: b"inline".to_vec() };
+        reader.restore(&mut message).unwrap();
+        assert_eq!(server.u32_at(NEXT_STATE_OFFSET), NEXT_REFUSED);
+        let mut message = Image { data: server.write(0, 1, b"still here") };
+        reader.restore(&mut message).unwrap();
+        assert_eq!(message.data, b"still here");
+        assert!(enabled("resize"), "later streams can still use shared memory");
+    }
+
+    #[test]
+    fn a_failure_turns_shared_memory_off_for_that_server_alone() {
+        let mut metadata = tonic::metadata::MetadataMap::new();
+        metadata.insert("tempo-shm-segment", "/tempo.rs.missing".parse().unwrap());
+        metadata.insert("tempo-shm-size", "8192".parse().unwrap());
+        assert!(!Reader::new("contained:1".into()).attach(&metadata));
+        assert!(!enabled("contained:1"));
+        assert!(enabled("local:2"));
     }
 }

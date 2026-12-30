@@ -167,7 +167,9 @@ A stream uses it when all of these hold, and otherwise carries its payloads over
 - the message has a `bytes` field of at least 64 KiB. Smaller fields always go over gRPC;
 - the call goes through a generated wrapper (`stream_color_images`, ...), not a raw gRPC stub.
 
-The first message or so of every stream goes over gRPC, while the client attaches.
+The first message or so of every stream goes over gRPC, while the client attaches. So do the first ones
+after a stream's messages grow, when a camera's resolution is raised say, while it attaches to a larger
+buffer.
 
 ### When it matters
 
@@ -249,11 +251,21 @@ docker run --network=container:sim --ipc=container:sim my-client
     Tempo shared memory is unavailable (could not open shared-memory segment ...); payloads arrive inline.
     ```
 
-    That process doesn't ask again, for any sim, so restart the client after fixing the cause.
+    That process doesn't ask that sim (that address) again, so restart the client after fixing the cause.
+    Other sims are unaffected.
 
 ### Checking that it is in use
 
-The sim's write stats count what went through it:
+The sim logs a line for each stream that uses it, once the client has attached:
+
+```text
+LogTempoCore: A client on this machine is receiving TempoSensors.ColorImage messages through shared memory (18.7 MB).
+```
+
+No such line for a stream means that its messages all go over gRPC: go through the conditions at the top
+of this section.
+
+For how much goes through it, the sim's write stats keep count:
 
 ```python
 import tempo_sim.tempo_core as tc
@@ -265,8 +277,7 @@ tc.set_console_variable(name="Tempo.WriteStats", value="0")
 ```
 
 `shm_messages` is the number of messages sent through shared memory. `shm_fallbacks` is the number
-that went over gRPC because the client was behind. If `shm_messages` stays at 0, go through the
-conditions at the top of this section.
+that went over gRPC because the client was behind.
 
 ## Request timeout
 

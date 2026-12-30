@@ -7,6 +7,7 @@ A CMake project against the packaged C++ client (`Packaged/API/Cpp`, written by
 |---|---|---|
 | `contract` | no | the client links (RPC client, reflected API, shared `tempogrpc`), the conversions, the typed hierarchy |
 | `integration` | yes | the RPC client against a running sim |
+| `shared_memory` | yes, rendering | a camera's images through shared memory match the ones sent inline, byte for byte. Needs a GPU and `TEMPO_SIM_RENDER=1` |
 | `typed` | yes | the reflected API, on engine and Tempo classes every build has |
 
 ```bash
@@ -19,6 +20,4 @@ logs to `Saved/CppTestReport` (or `TEMPO_TEST_REPORT_DIR`). The harness is `harn
 register themselves with `TEMPO_TEST`, `CHECK` records a failure and goes on, `REQUIRE` and
 `REQUIRE_OK` leave the case. An argument to an executable runs only the cases whose names contain it.
 
-`shared_memory` is built with the groups but run by hand. It checks the shared-memory transport
-against a rendering sim on this machine (`-RenderOffScreen`), which none of the groups launch:
-`TEMPO_SERVER_PORT=<port> <build dir>/shared_memory`.
+`TEMPO_SIM_RENDER=1` makes the sim render off-screen, and `TEMPO_SIM_EXTRA_ARGS` adds arguments of your own.

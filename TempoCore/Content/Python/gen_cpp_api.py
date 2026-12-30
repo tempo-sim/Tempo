@@ -32,6 +32,7 @@ from gen_common import (
     pascal_to_snake,
     project_package_name,
     protobuf_types_to_cpp_types,
+    shared_memory_fields,
 )
 
 
@@ -336,7 +337,8 @@ Result<ServerStream<{{ rpc.response_cpp }}>> {{ rpc.name }}({% if rpc.args %}con
     auto context = std::make_unique<grpc::ClientContext>();
 {%- if rpc.shared_memory_fields %}
     // Large bytes fields may arrive through shared memory; the stream puts them back.
-    const bool shared_memory = SharedMemoryReader::enabled();
+    const std::string server = TempoContext::instance().target();
+    const bool shared_memory = SharedMemoryReader::enabled(server);
     if (shared_memory) {
         context->AddMetadata("tempo-shm", "1");
     }
@@ -349,7 +351,8 @@ Result<ServerStream<{{ rpc.response_cpp }}>> {{ rpc.name }}({% if rpc.args %}con
         std::move(channel), std::move(context), std::move(reader),
         []({{ rpc.response_cpp }}& message) {
             return std::vector<std::string*>{ {%- for field in rpc.shared_memory_fields %}message.mutable_{{ field }}(){% if not loop.last %}, {% endif %}{% endfor -%} };
-        });
+        },
+        server);
 {%- else %}
     auto reader = stub->{{ rpc.original_name }}(context.get(), request);
     return ServerStream<{{ rpc.response_cpp }}>(
@@ -719,14 +722,6 @@ class CppApiGenerator:
                         # consumers need the full type definition.
                         proto_includes.add(descriptor_pbh_path(response_desc))
 
-                    # The fields a server may move into shared memory: top-level singular bytes,
-                    # outside any oneof (TempoSharedMemory.cpp's IsSingularBytes).
-                    shared_memory_fields = [
-                        field.name for field in response_desc.fields
-                        if field.proto_type == gpd.FieldDescriptor.TYPE_BYTES and field.label != "repeated"
-                        and not field.in_any_oneof
-                    ] if rpc.server_streaming else []
-
                     rpc_renderings.append(_RpcRender(
                         name=pascal_to_snake(rpc.name),
                         original_name=rpc.name,
@@ -737,7 +732,7 @@ class CppApiGenerator:
                         deprecated=f"{service_full_name}.{rpc.name}" in self.deprecated_rpcs,
                         args=args,
                         setter_lines=setter,
-                        shared_memory_fields=shared_memory_fields,
+                        shared_memory_fields=shared_memory_fields(rpc, response_desc),
                     ))
 
             if not rpc_renderings:

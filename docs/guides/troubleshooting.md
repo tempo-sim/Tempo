@@ -169,6 +169,9 @@ instead. Share `/dev/shm`, or set `TEMPO_SHARED_MEMORY=0` in the client to silen
 The sim's own warning, `Could not size a ... shared-memory segment (is /dev/shm full?)`, means the
 memory ran out. Enlarge it (`--shm-size` in Docker) or stream less.
 
+`could not map a larger shared-memory segment`, in the client's output or the sim's log, means the same
+for a stream whose messages grew: the ones that no longer fit its first buffer go over gRPC.
+
 [:octicons-arrow-right-24: Shared memory](../clients/connecting.md#shared-memory)
 
 ### An async stream dies when I call the API from another thread

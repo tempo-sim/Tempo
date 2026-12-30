@@ -32,15 +32,16 @@ public:
 		  reader_(std::move(reader)) {}
 
 	/// A stream that asked for shared memory: fields lists a message's top-level bytes fields, which
-	/// read() restores.
+	/// read() restores, and server is the gRPC target it comes from.
 	ServerStream(std::shared_ptr<grpc::Channel> channel,
 				 std::unique_ptr<grpc::ClientContext> context,
 				 std::unique_ptr<grpc::ClientReader<Response>> reader,
-				 std::function<std::vector<std::string*>(Response&)> fields)
+				 std::function<std::vector<std::string*>(Response&)> fields,
+				 std::string server)
 		: channel_(std::move(channel)),
 		  context_(std::move(context)),
 		  reader_(std::move(reader)),
-		  shared_memory_(std::make_unique<SharedMemoryReader>()),
+		  shared_memory_(std::make_unique<SharedMemoryReader>(std::move(server))),
 		  fields_(std::move(fields)) {}
 
 	ServerStream(ServerStream&&) noexcept = default;

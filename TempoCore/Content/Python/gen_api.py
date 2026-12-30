@@ -20,6 +20,7 @@ from gen_common import (
     package_import_name,
     pascal_to_snake,
     project_package_name,
+    shared_memory_fields,
 )
 
 # Non-generated files that live alongside the generated wrappers in each package
@@ -214,11 +215,12 @@ def generate_tempo_api(tempo_sim_dir, project_pkg_dir, project_import_name):
         "        {{ field.name }}={{ field.name }}{% if not loop.last %},{% endif %}\n" \
         "{% endfor %}" \
         "    )\n" \
-        "{% if shared_memory %}" \
+        "{% if shared_memory_fields %}" \
         "    # Large bytes fields may arrive through shared memory; this puts them back, and cancels the\n" \
         "    # call however it ends.\n" \
         "    stream = _shared_memory.stream(\n" \
-        "        lambda metadata: stub.{{ rpc.name }}(request, metadata=metadata), {{ response.full_name }})\n" \
+        "        lambda metadata: stub.{{ rpc.name }}(request, metadata=metadata),\n" \
+        "        fields={{ shared_memory_fields }})\n" \
         "    try:\n" \
         "        async for response in stream:\n" \
         "            yield response\n" \
@@ -439,13 +441,9 @@ def generate_tempo_api(tempo_sim_dir, project_pkg_dir, project_import_name):
                 deprecated = None
                 if (service_name, rpc_descriptor.name) in deprecated_rpcs:
                     deprecated = deprecation_message(pascal_to_snake(rpc_descriptor.name))
-                # A stream whose messages have a top-level bytes field may receive them through shared memory.
-                shared_memory = rpc_descriptor.server_streaming and any(
-                    field.proto_type == gpd.FieldDescriptor.TYPE_BYTES and field.label != "repeated"
-                    for field in tempo_response_descriptor.fields)
                 for template in templates:
                     f.write(template.render(
-                        shared_memory=shared_memory,
+                        shared_memory_fields=shared_memory_fields(rpc_descriptor, tempo_response_descriptor),
                         deprecated=deprecated,
                         name=pascal_to_snake(rpc_descriptor.name),
                         rpc=rpc_descriptor,

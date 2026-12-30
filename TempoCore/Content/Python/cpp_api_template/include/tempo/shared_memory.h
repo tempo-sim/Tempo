@@ -12,7 +12,7 @@
 //
 // TEMPO_SHARED_MEMORY=0 turns it off. If the announced segment cannot be mapped (a client in a
 // container without the sim's /dev/shm, say), the server goes on sending every payload inline, and no
-// later stream in this process asks again.
+// later stream from that server asks again in this process.
 
 #pragma once
 
@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <grpcpp/support/string_ref.h>
@@ -28,10 +29,11 @@ namespace tempo {
 
 class SharedMemoryReader {
 public:
-	/// Whether new streams ask for shared memory.
-	static bool enabled();
+	/// Whether new streams from the server at this gRPC target ask for shared memory.
+	static bool enabled(const std::string& server);
 
-	SharedMemoryReader() = default;
+	/// A reader of a stream from the server at this gRPC target.
+	explicit SharedMemoryReader(std::string server) : server_(std::move(server)) {}
 	~SharedMemoryReader();
 	SharedMemoryReader(const SharedMemoryReader&) = delete;
 	SharedMemoryReader& operator=(const SharedMemoryReader&) = delete;
@@ -51,9 +53,17 @@ private:
 		size_t size = 0;
 	};
 
-	const Segment* segment(const std::string& name, size_t size, std::string* error);
+	// Maps a segment and tells the server so. Returns false, with *error set, if it cannot.
+	bool attach_segment(const std::string& name, size_t size, std::string* error);
+	// Maps the larger segment the newest one names, if it names one.
+	void attach_next();
+	// The mapped segment of this name, after dropping the older ones. Null if there is none.
+	const Segment* segment(const std::string& name);
 	void close();
 
+	std::string server_;
+	// Oldest first. More than one only while messages sent before a move to a larger segment may still be on
+	// their way.
 	std::vector<Segment> segments_;
 };
 

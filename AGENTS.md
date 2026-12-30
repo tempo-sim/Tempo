@@ -96,8 +96,9 @@ they're handled in its frame. Per-step work belongs on `ATempoWorldSettings::OnS
 `FTempoSharedMemoryStream` (`TempoSharedMemory.h`, which documents the layout) moves a streaming
 response's top-level singular `bytes` fields of 64 KiB or more into a per-stream ring, and the generated
 wrappers put them back; anything it can't move goes inline. Handlers and `.proto` files don't know about it.
-The rule for which fields are eligible is repeated in the server, `_shared_memory.py` and the three
-RPC generators, and the layout in the server and the three clients' `shared_memory` files: change them
+Two statements of which fields are eligible must agree: `IsSingularBytes` in the server and
+`shared_memory_fields` in `gen_common.py`, from which the generators tell each client its fields. The
+segment layout is in the server, the three clients' `shared_memory` files and their tests: change those
 together. User docs: `docs/clients/connecting.md#shared-memory`.
 
 ---
@@ -437,13 +438,14 @@ sim (not the editor). They cover the client-facing API contract and behavior ove
   name collision there once rooted the whole hierarchy in `Unknown`, at which point a checker allows
   every attribute and the guarantee is gone with no visible symptom.
 - **C++ — `Tests/Cpp/`:** a CMake project against the packaged client (`find_package(Tempo)`), one
-  executable per group -- `contract` (no sim), `integration` (the RPC client) and `typed` (the reflected
-  API, on engine and Tempo classes every build has) -- with a header-only harness of its own.
+  executable per group -- `contract` (no sim), `integration` (the RPC client), `shared_memory` (needs a
+  rendering sim) and `typed` (the reflected API, on engine and Tempo classes every build has) -- with a header-only harness of its own.
   Run: `Scripts/TestCppAPI.sh <group>` (needs a package built with `TEMPO_GEN_CPP_API=1`). The
   `codegen` group's `test_cpp_codegen.py` checks the generator against the fixture with the host
   compiler, and skips where the C++ client or the vendored gRPC has not been built.
 - **Rust — `Tests/Rust/`:** a `cargo` crate; `tests/*.rs` files are the groups (`cargo test --test
-  <group>`): `contract` (compile/surface check, no sim), `integration` (live sim) and `typed`
+  <group>`): `contract` (compile/surface check and the crate's own unit tests, no sim), `integration`
+  (live sim), `shared_memory` (needs a rendering sim) and `typed`
   (the reflected API against a live sim, in its own crate under `Tests/Rust/typed/` — it needs
   the project's own crate, named after the host project, which the runner vendors as
   `project`). The crate
@@ -458,8 +460,8 @@ sim (not the editor). They cover the client-facing API contract and behavior ove
   copies Unreal's assertions from it). On macOS every packaged-sim launch (the three test
   harnesses and `query_packaged_classes.py`) passes `-llm`, so LLM is never switched off at startup,
   the transition that check races; the relaunch is the backstop.
-  RHI is `-nullrhi` by default; `TEMPO_SIM_RENDER=1` renders off-screen (the `sensors` group, which
-  also wants a GPU). The sim's full log is written to `TEMPO_TEST_REPORT_DIR/sim.log` (uploaded as a
+  RHI is `-nullrhi` by default; `TEMPO_SIM_RENDER=1` renders off-screen (the `sensors` and
+  `shared_memory` groups, which also want a GPU). The sim's full log is written to `TEMPO_TEST_REPORT_DIR/sim.log` (uploaded as a
   CI artifact) for post-mortem. `contract` groups never launch a sim. Python's `fixed_step` fixture
   gives deterministic stepping.
 - **Runner scripts** (`Scripts/TestPythonAPI.sh` / `TestRustAPI.sh`, with `.bat` mirrors) locate the
@@ -483,9 +485,9 @@ sim (not the editor). They cover the client-facing API contract and behavior ove
   to test its **own** custom API surface (its generated client ships in the same `Packaged/API`
   folders) by passing its own `test_command` and `submodules: recursive`.
 
-**Still absent:** functional/agents/ROS tests, and the GPU-gated `sensors` group anywhere but the
-native job (`python-sensors` in its `test_commands`; the machines there have GPUs), so not on Linux
-or Windows. Adding a new behavior test = a new marker (Python) or `tests/*.rs` (Rust); a brand-new
+**Still absent:** functional/agents/ROS tests, and the GPU-gated `sensors` and `shared_memory` groups
+anywhere but the native jobs (`python-sensors`, `rust-shared-memory` and `cpp-shared-memory` in their
+`test_commands`; the machines there have GPUs). Adding a new behavior test = a new marker (Python) or `tests/*.rs` (Rust); a brand-new
 group also needs a matrix entry in `tempo_build_and_package.yml` (and, for Python, a line in
 `pytest.ini`). Running `sensors` in a fan-out job means a GPU `runner` + `render: true` on that
 matrix entry.

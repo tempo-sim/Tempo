@@ -66,8 +66,7 @@ These differ from the first draft of this plan:
 - **A handshake, then references that name their segment.** There is no stream token. The server
   makes the stream's first segment with its first message, names it in the initial metadata
   (`tempo-shm-segment`, `tempo-shm-size`), and sends payloads inline until the client has mapped it and
-  set its `attached` word. After that, each 80-byte reference carries its segment's name and size, so
-  a resize needs no announcement of its own. The client recognises a reference by its exact length
+  set its `attached` word. After that, each 80-byte reference carries its segment's name and size. The client recognises a reference by its exact length
   and its `TEMPOREF` magic, and only on a stream that asked for shared memory.
 - **Fields in a `oneof` stay inline**, proto3 `optional` included. prost folds a oneof into an enum, so
   a client could not reach the field without knowing the message.
@@ -76,9 +75,14 @@ These differ from the first draft of this plan:
   the queue copy for shared-memory streams without changing `TResponseDelegate`. The `MoveTemp`
   change would have broken every handler that binds a member function with a `const&` signature,
   and several sensors answer many streams from one response.
-- **A resize that fails is not retried.** If the larger segment can't be made, the stream remembers that
-  slot size and sends messages that need it inline, without another attempt or warning. Messages that
-  fit the current segment still use it, and a new stream tries afresh.
+- **A resize is announced in the current segment's header**, which the client reads after each message.
+  The server uses the larger segment only once the client has marked it attached, so no reference ever
+  names a segment the client can't map; until then, messages that don't fit go inline. An earlier build
+  named the new segment only in its first reference, and a client that couldn't map it lost the stream.
+- **A resize that fails is not retried.** If the larger segment can't be made, or the client says in the
+  header that it couldn't map it, the stream remembers that slot size and sends messages that need it
+  inline, without another attempt or warning. Messages that fit the current segment still use it, and a
+  new stream tries afresh.
 - **Names are unlinked once the client attaches.** The client sets the header's `attached` word after
   mapping a segment, and the server unlinks the name on its next message. Nothing is left in
   `/dev/shm` after that, even if either process crashes. So no PID-based cleanup sweep is needed.
@@ -88,15 +92,15 @@ These differ from the first draft of this plan:
 - **Linux reserves the segment's pages** with `posix_fallocate`. A container's `/dev/shm` is 64 MB by
   default, and writing a page tmpfs can't supply raises SIGBUS instead of returning an error.
 - **A client that cannot map the announced segment just never attaches.** The server goes on sending
-  inline, so nothing is lost and nothing reopens, and no later stream in that process asks for shared
-  memory again. A first draft reopened the stream instead and lost the message in hand; that could
+  inline, so nothing is lost and nothing reopens, and no later stream from that server (that gRPC
+  target) in that process asks for shared memory again. A first draft reopened the stream instead and lost the message in hand; that could
   not be done in the Rust and C++ wrappers without changing what they return.
 - **The Rust and C++ wrappers keep their signatures.** Rust's calls `tonic::client::Grpc` directly,
   with a codec whose decoder restores the payloads, so it still returns `tonic::Streaming<T>`. C++'s
   `ServerStream<T>::read` restores them. Neither uses protobuf reflection (C++ links the same
-  `tempogrpc`, so it would hit the same `call_once` link failure). Instead the generators emit, for
-  each response type, the list of its eligible fields: a `SharedMemoryMessage` impl in Rust, and a
-  lambda in C++.
+  `tempogrpc`, so it would hit the same `call_once` link failure). Instead the generators emit the
+  list of eligible fields (`gen_common.shared_memory_fields`): a `SharedMemoryMessage` impl in Rust, a
+  lambda in C++, and an argument to `_shared_memory.stream` in Python.
 - **Slot release ordering:** Rust and C++ free a slot with a release store. Python uses a plain 4-byte
   store, which is ordered after the copy on x86, but only in practice on ARM.
 
@@ -302,9 +306,10 @@ through their RMW without Tempo's involvement.
 ## Tests
 
 Built: `Tempo.Sensors.SharedMemory.*` (handshake, round trip, ring full goes inline, resize and
-unlinking, a failed resize); unit tests of the Rust reader (`cargo test --lib shared_memory`); `Tests/Rust/examples/shared_memory.rs`
-and `Tests/Cpp/shared_memory.cc`, which compare a camera's captures over shared memory and through a
-raw stub against a rendering sim;
+unlinking, a resize the server can't make or the client can't map); unit tests of the Rust reader (run by
+the Rust `contract` group); the `shared_memory` groups of `Tests/Rust` and `Tests/Cpp`, which compare a
+camera's captures over shared memory and through a raw stub against a rendering sim;
+`Tests/Python/test_rpc_codegen.py` (which fields the generators list);
 `Tests/Python/test_shared_memory.py` (the client reader, against a segment written by the test, in
 the `contract` group); and in the `sensors` group, color and lidar streams over shared memory compared
 byte for byte with a raw-stub stream of the same captures. Still to write: a cancelled stream unlinks

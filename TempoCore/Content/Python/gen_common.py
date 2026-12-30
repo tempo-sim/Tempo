@@ -127,7 +127,11 @@ class TempoMessageDescriptor(TempoObjectDescriptor):
                 self.field_type = field_descriptor.enum_type.full_name
             else:
                 self.field_type = type_mapping[field_descriptor.type]
-            self.label = protobuf_labels_to_python_labels[field_descriptor.label]
+            # protobuf 7 has no `label`, and older versions no `is_repeated`.
+            if hasattr(field_descriptor, "is_repeated"):
+                self.label = "repeated" if field_descriptor.is_repeated else "optional"
+            else:
+                self.label = protobuf_labels_to_python_labels[field_descriptor.label]
             # Special case for str fields. Default ("") will render as nothing, so we add some extra quotes
             self.default = field_descriptor.default_value if self.field_type != "str" else "''"
             self.name = field_descriptor.name
@@ -225,6 +229,20 @@ def gather_services(module_name, module_descriptor):
     for service_descriptor in module_descriptor.services_by_name.values():
         services[service_descriptor.full_name] = TempoServiceDescriptor(module_name, service_descriptor)
     return services
+
+
+def shared_memory_fields(rpc_descriptor, response_descriptor):
+    """The response fields of a stream that the server may move into shared memory, by name.
+
+    Top-level singular bytes fields that belong to no oneof, which a proto3 `optional` one does. This is the
+    generators' one statement of the rule, and the clients are told the fields rather than working them
+    out; the server's is IsSingularBytes in TempoSharedMemory.cpp, which must agree.
+    """
+    if not rpc_descriptor.server_streaming:
+        return []
+    return [field.name for field in response_descriptor.fields
+            if field.proto_type == gpd.FieldDescriptor.TYPE_BYTES and field.label != "repeated"
+            and not field.in_any_oneof]
 
 
 def is_proto_module(d):

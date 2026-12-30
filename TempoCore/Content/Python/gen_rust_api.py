@@ -32,6 +32,7 @@ from gen_common import (
     prost_to_snake,
     project_package_name as project_crate_name,
     protobuf_types_to_rust_types,
+    shared_memory_fields,
 )
 
 
@@ -299,10 +300,12 @@ pub async fn {{ name }}_async(''' + request_param_fragment + ''') -> Result<toni
 
     grpc.ready().await.map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
     // Large bytes fields may arrive through shared memory; the codec puts them back.
-    let reader = std::sync::Arc::new(std::sync::Mutex::new({{ infra }}::shared_memory::Reader::default()));
+    let server = {{ infra }}::context::tempo_context().read().await.target();
+    let request = {{ infra }}::shared_memory::request(request, &server);
+    let reader = std::sync::Arc::new(std::sync::Mutex::new({{ infra }}::shared_memory::Reader::new(server)));
     let codec = {{ infra }}::shared_memory::SharedMemoryCodec::<{{ request_rust_type }}, {{ response_rust_type }}>::new(reader.clone());
     let path = tonic::codegen::http::uri::PathAndQuery::from_static("/{{ service_full_name }}/{{ rpc.name }}");
-    ''' + allow_deprecated_fragment + '''let response = grpc.server_streaming({{ infra }}::shared_memory::request(request), path, codec).await?;
+    ''' + allow_deprecated_fragment + '''let response = grpc.server_streaming(request, path, codec).await?;
     reader.lock().unwrap().attach(response.metadata());
     Ok(response.into_inner())
 }
@@ -571,20 +574,15 @@ impl Call {
                     deprecated = (service_module_pascal, tempo_service_descriptor.object_name,
                                   rpc_descriptor.name) in deprecated_rpcs
 
-                    # The fields a server may move into shared memory: top-level singular bytes, outside
-                    # any oneof (TempoSharedMemory.cpp's IsSingularBytes).
-                    shared_memory_fields = [
-                        rust_field_name(field.name) for field in tempo_response_descriptor.fields
-                        if field.proto_type == gpd.FieldDescriptor.TYPE_BYTES and field.label != "repeated"
-                        and not field.in_any_oneof
-                    ] if rpc_descriptor.server_streaming else []
-                    if shared_memory_fields:
+                    moved_fields = shared_memory_fields(rpc_descriptor, tempo_response_descriptor)
+                    if moved_fields:
                         has_streaming = True
                         template = j2_environment.from_string(shared_memory_streaming_rpc_template)
                         if response_rust_type not in shared_memory_messages:
                             shared_memory_messages.add(response_rust_type)
                             rpc_code.append(j2_environment.from_string(shared_memory_message_template).render(
-                                infra=infra, response_rust_type=response_rust_type, fields=shared_memory_fields))
+                                infra=infra, response_rust_type=response_rust_type,
+                                fields=[rust_field_name(name) for name in moved_fields]))
                     elif rpc_descriptor.server_streaming:
                         has_streaming = True
                         template = j2_environment.from_string(streaming_rpc_template)

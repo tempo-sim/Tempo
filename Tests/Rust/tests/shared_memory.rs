@@ -1,13 +1,12 @@
 // Copyright Tempo Simulation, LLC. All Rights Reserved
 
-//! Checks the Rust client's shared-memory transport against a rendering sim on this machine: streams
-//! one camera through the generated wrapper, which asks for shared memory, and through the raw
-//! client, which does not, and compares the captures both received byte for byte. Not part of a
-//! test group, since the integration groups run the sim without rendering.
+//! The Rust client's shared-memory transport against a rendering sim on this machine: streams one camera
+//! through the generated wrapper, which asks for shared memory, and through the raw client, which does
+//! not, and compares the captures both received byte for byte.
 //!
-//!     TEMPO_SERVER_PORT=10001 cargo run --example shared_memory
+//! Its own group because it needs a sim that renders: TEMPO_SIM_RENDER=1 Scripts/TestRustAPI.sh shared_memory.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempo_sim::proto::tempo_core::{ExecConsoleCommandRequest, SetConsoleVariableRequest};
 use tempo_sim::proto::tempo_sensors::sensor_service_client::SensorServiceClient;
@@ -22,10 +21,25 @@ fn set_cvar(name: &str, value: &str) {
         .expect("set_console_variable");
 }
 
-fn main() {
-    let port: u16 = std::env::var("TEMPO_SERVER_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(10001);
-    tempo_sim::set_server("localhost", port);
+/// Waits for the sim to answer. The client reads its endpoint from TEMPO_SERVER_SOCKET or TEMPO_SERVER_PORT.
+fn connect() {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    // A game-world service, not a game-instance one: those answer before the startup map has loaded.
+    while let Err(e) = tempo_core::get_sim_time() {
+        assert!(Instant::now() < deadline, "the sim did not answer: {e}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
     tempo_sim::set_request_timeout(Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn shared_memory_images_match_inline_ones() {
+    // A run of every group launches a sim that doesn't render; TestRustAPI.sh refuses this one without it.
+    if std::env::var("TEMPO_SIM_RENDER").as_deref() != Ok("1") {
+        eprintln!("skipped: needs a sim that renders (TEMPO_SIM_RENDER=1)");
+        return;
+    }
+    connect();
 
     let owner = tempo_world::spawn_actor(SpawnActorRequest { actor_type: "BP_SensorRig".into(), ..Default::default() })
         .expect("spawn_actor")

@@ -5,13 +5,14 @@
 A generated stream wrapper whose response type has a top-level ``bytes`` field opens its call through
 ``stream``. That asks the server for shared memory. A server on this machine that can offer it names
 the stream's first segment in the call's initial metadata, and once this client has mapped it, moves
-each large ``bytes`` field into a ring in shared memory and sends a fixed-size reference in its place. ``stream`` puts the payload back before the caller sees the message, so a
-caller gets the same messages either way. The layout is documented in TempoCore's
+each large ``bytes`` field into a ring in shared memory and sends a fixed-size reference in its place.
+``stream`` puts the payload back before the caller sees the message, so a caller gets the same messages
+either way. The layout is documented in TempoCore's
 ``TempoSharedMemory.h``.
 
 ``TEMPO_SHARED_MEMORY=0`` turns it off. If the announced segment cannot be mapped (a client in a
 container without the sim's ``/dev/shm``, say), the server goes on sending every payload inline, and no
-later stream in this process asks again.
+later stream from that server asks again in this process.
 """
 
 import mmap
@@ -19,9 +20,9 @@ import os
 import struct
 import sys
 import warnings
-from typing import AsyncIterator, Callable, Optional, Sequence, Tuple
+from typing import AsyncIterator, Callable, Dict, Optional, Sequence, Tuple
 
-from google.protobuf.descriptor import FieldDescriptor
+from ._tempo_context import tempo_context
 
 try:
     import _posixshmem
@@ -34,23 +35,29 @@ _REF_SIZE = 80
 _REF_MAGIC = b"TEMPOREF"
 _SEGMENT_MAGIC = b"TEMPOSHM"
 _VERSION = 1
-_HEADER_SIZE = 64
+_HEADER_SIZE = 128
 _SLOT_ENTRY_SIZE = 16
 _ATTACHED_OFFSET = 24
 _REF = struct.Struct("<8sIIQQQQ")
 _SLOT = struct.Struct("<I4xQ")
 _STATE = struct.Struct("<I")
+# Where a segment's header names the larger one that is to replace it.
+_NEXT_OFFSET = 40
+_NEXT = struct.Struct("<I4xQ32s")
+_NEXT_ANNOUNCED = 1
+_NEXT_REFUSED = 2
 
-_unavailable_reason: Optional[str] = None
+# The servers, by gRPC target, whose shared memory this process could not map, and why.
+_unavailable: Dict[str, str] = {}
 
 
 class Unavailable(Exception):
     """A segment the server named could not be mapped."""
 
 
-def enabled() -> bool:
-    """Whether new streams ask for shared memory."""
-    if os.environ.get("TEMPO_SHARED_MEMORY", "1") == "0" or _unavailable_reason is not None:
+def enabled(server: str) -> bool:
+    """Whether new streams from the server at this gRPC target ask for shared memory."""
+    if os.environ.get("TEMPO_SHARED_MEMORY", "1") == "0" or server in _unavailable:
         return False
     return sys.platform == "win32" or _posixshmem is not None or os.path.isdir("/dev/shm")
 
@@ -78,36 +85,28 @@ def _open_segment(name: str, size: int) -> mmap.mmap:
         os.close(fd)
 
 
-def _is_repeated(field) -> bool:
-    # protobuf 6 has is_repeated and drops label; older ones have only label.
-    if hasattr(field, "is_repeated"):
-        return field.is_repeated
-    return field.label == FieldDescriptor.LABEL_REPEATED
-
-
 class Reader:
-    """Puts one stream's shared-memory payloads back into its messages."""
+    """Puts one stream's shared-memory payloads back into its messages.
 
-    def __init__(self, descriptor):
-        self._fields = [field.name for field in descriptor.fields
-                        if field.type == FieldDescriptor.TYPE_BYTES and not _is_repeated(field)
-                        and field.containing_oneof is None]
-        self._segments = {}
+    fields names the messages' bytes fields the server may move, which the generator lists
+    (gen_common.shared_memory_fields); server is the gRPC target the stream comes from.
+    """
 
-    def _segment(self, name: str, size: int) -> mmap.mmap:
-        segment = self._segments.get(name)
-        if segment is not None:
-            return segment
+    def __init__(self, fields: Sequence[str], server: str = ""):
+        self._fields = tuple(fields)
+        self._server = server
+        # By name, oldest first. More than one only while messages sent before a move to a larger segment
+        # may still be on their way.
+        self._segments: Dict[str, mmap.mmap] = {}
+
+    def _attach_segment(self, name: str, size: int):
+        """Maps a segment and tells the server so."""
         segment = _open_segment(name, size)
         if segment[:8] != _SEGMENT_MAGIC or _STATE.unpack_from(segment, 8)[0] != _VERSION:
             segment.close()
             raise Unavailable(f"shared-memory segment {name} has a layout this client does not know")
-        _STATE.pack_into(segment, _ATTACHED_OFFSET, 1)
-        # A stream moves to a new segment only after its last message in the old one, so the old ones
-        # are done with.
-        self.close()
         self._segments[name] = segment
-        return segment
+        _STATE.pack_into(segment, _ATTACHED_OFFSET, 1)
 
     def attach(self, initial_metadata) -> bool:
         """Maps the segment the server announced in the call's initial metadata, if it announced one.
@@ -115,19 +114,48 @@ class Reader:
         Returns whether this client can now receive payloads through shared memory. Until it has mapped
         the announced segment, the server sends them inline.
         """
-        global _unavailable_reason
         announced = {key: value for key, value in (initial_metadata or ())}
         name = announced.get("tempo-shm-segment")
         if not name:
             return False
         try:
-            self._segment(name, int(announced.get("tempo-shm-size", "0")))
+            self._attach_segment(name, int(announced.get("tempo-shm-size", "0")))
         except (Unavailable, ValueError) as e:
-            _unavailable_reason = str(e)
+            _unavailable[self._server] = str(e)
             warnings.warn(f"Tempo shared memory is unavailable ({e}); payloads arrive inline.",
                           RuntimeWarning, stacklevel=3)
             return False
         return True
+
+    def _attach_next(self):
+        """Maps the larger segment the newest one names, if it names one.
+
+        The server uses it only once this has marked it attached, and goes on sending what doesn't fit the
+        current segment inline if it can't be mapped.
+        """
+        if not self._segments:
+            return
+        newest = next(reversed(self._segments.values()))
+        state, size, name = _NEXT.unpack_from(newest, _NEXT_OFFSET)
+        if state != _NEXT_ANNOUNCED:
+            return
+        try:
+            self._attach_segment(name.rstrip(b"\0").decode("ascii"), size)
+        except Unavailable as e:
+            _STATE.pack_into(newest, _NEXT_OFFSET, _NEXT_REFUSED)
+            warnings.warn(f"Tempo could not map a larger shared-memory segment ({e}); payloads that need it "
+                          "arrive inline.", RuntimeWarning, stacklevel=4)
+
+    def _segment(self, name: str) -> mmap.mmap:
+        if name not in self._segments:
+            raise RuntimeError(f"a message refers to shared-memory segment {name}, which this client has not mapped")
+        # The server moves to a new segment only after its last message in the old one, so the older ones
+        # are done with.
+        for older in list(self._segments):
+            if older == name:
+                break
+            self._segments.pop(older).close()
+        return self._segments[name]
 
     def restore(self, message):
         """Replaces each reference in message with the payload it names, and frees its slot."""
@@ -136,10 +164,10 @@ class Reader:
             value = getattr(message, name)
             if len(value) != _REF_SIZE or not value.startswith(_REF_MAGIC):
                 continue
-            _, version, slot, sequence, offset, length, size = _REF.unpack_from(value)
+            _, version, slot, sequence, offset, length, _ = _REF.unpack_from(value)
             if version != _VERSION:
-                raise Unavailable(f"a shared-memory reference has version {version}; this client knows {_VERSION}")
-            segment = self._segment(value[48:].rstrip(b"\0").decode("ascii"), size)
+                raise RuntimeError(f"a shared-memory reference has version {version}; this client knows {_VERSION}")
+            segment = self._segment(value[48:].rstrip(b"\0").decode("ascii"))
             entry = _HEADER_SIZE + slot * _SLOT_ENTRY_SIZE
             state, slot_sequence = _SLOT.unpack_from(segment, entry)
             if state != 1 or slot_sequence != sequence:
@@ -149,6 +177,7 @@ class Reader:
             released = (segment, entry)
         if released is not None:
             _STATE.pack_into(released[0], released[1], 0)
+        self._attach_next()
         return message
 
     def close(self):
@@ -160,12 +189,13 @@ class Reader:
 OpenCall = Callable[[Optional[Sequence[Tuple[str, str]]]], object]
 
 
-async def stream(open_call: OpenCall, response_type) -> AsyncIterator:
+async def stream(open_call: OpenCall, fields: Sequence[str]) -> AsyncIterator:
     """Yields the responses of the call open_call(metadata) opens, with their payloads in place.
 
-    open_call takes the request metadata to send, or None. The call is cancelled however this ends.
+    open_call takes the request metadata to send, or None; fields is as Reader takes it. The call is cancelled however this ends.
     """
-    reader = Reader(response_type.DESCRIPTOR) if enabled() else None
+    server = tempo_context().target
+    reader = Reader(fields, server) if enabled(server) else None
     call = open_call(METADATA if reader is not None else None)
     try:
         if reader is not None:
