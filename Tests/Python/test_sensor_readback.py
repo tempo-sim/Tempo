@@ -57,6 +57,7 @@ import os
 import statistics
 import struct
 import time
+import warnings
 
 import grpc
 import pytest
@@ -95,7 +96,11 @@ MAX_RAY_M = 500.0
 # How long to wait for the test level to come up. A level swap tears the gRPC services down and
 # back up, so the first calls after it can fail before they start answering.
 LEVEL_LOAD_TIMEOUT_S = 120.0
+
+# How long the level runs before the first test at least, and how long at most to wait for a camera to
+# see it (see _wait_for_scene).
 LEVEL_WARM_UP_S = 1.0
+SCENE_TIMEOUT_S = 120.0
 
 
 def _vec(x, y, z):
@@ -120,15 +125,21 @@ def _forward_from_rotation(rotation):
     return (cp * math.cos(rotation.y), cp * math.sin(rotation.y), math.sin(rotation.p))
 
 
-def _center_raycast(owner, header):
-    """Raycast along the camera axis from the pose a measurement header says it was captured at."""
+def _center_ray(owner, header):
+    """tw.raycast's arguments for the camera axis, from the pose a measurement header says it was
+    captured at."""
     loc = header.capture_transform.location
     fwd = _forward_from_rotation(header.capture_transform.rotation)
-    return tw.raycast(
+    return dict(
         start=_vec(loc.x, loc.y, loc.z),
         end=_vec(loc.x + fwd[0] * MAX_RAY_M, loc.y + fwd[1] * MAX_RAY_M, loc.z + fwd[2] * MAX_RAY_M),
         ignored_actors=[owner],
     )
+
+
+def _center_raycast(owner, header):
+    """Raycast along the camera axis from the pose a measurement header says it was captured at."""
+    return tw.raycast(**_center_ray(owner, header))
 
 
 def _center_truth(owner, header):
@@ -206,6 +217,67 @@ def _load_level_and_wait():
         )
 
 
+def _find_camera():
+    return next(
+        (
+            sensor
+            for sensor in ts.get_available_sensors().available_sensors
+            if SensorsPb.MT_COLOR_IMAGE in sensor.measurement_types
+        ),
+        None,
+    )
+
+
+def _park_camera(owner):
+    """Put a camera's actor at the test origin, looking along +X."""
+    tw.set_actor_transform(
+        actor=owner,
+        transform=Geometry.Transform(
+            location=_vec(*RIG_ORIGIN), rotation=Geometry.Rotation(r=0.0, p=0.0, y=0.0)
+        ),
+    )
+
+
+async def _wait_for_scene(owner, sensor):
+    """Read a camera that isn't moving until its center depth is what a raycast finds there, for
+    LEVEL_WARM_UP_S at least. Returns None, or after SCENE_TIMEOUT_S what was still wrong.
+
+    A packaged build leaves a mesh out of the scene until its shaders have compiled
+    (r.PSOPrecache.ProxyCreationWhenPSOReady, r.PSOPrecache.ProxyCreationStrategy in UE 5.8), while its
+    collision is there from the start. How long that takes depends on how much the shader cache holds.
+
+    This can't hide a frame delivered with another capture's pixels, which test_frame_matches_its_header
+    is there to catch: with the camera still, every capture has the same depth."""
+    start = time.monotonic()
+    # Color too, so that what the camera renders is what it renders in the tests.
+    streams = [
+        ts.stream_color_images(owner=owner, sensor=sensor).__aiter__(),
+        ts.stream_depth_images(owner=owner, sensor=sensor).__aiter__(),
+    ]
+    pending = []
+    problem = "no frame arrived"
+    try:
+        while (remaining := start + SCENE_TIMEOUT_S - time.monotonic()) > 0:
+            pending = [asyncio.ensure_future(stream.__anext__()) for stream in streams]
+            try:
+                _, depth = await asyncio.wait_for(asyncio.gather(*pending), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
+            truth = await tw.raycast(**_center_ray(owner, depth.header))
+            measured = _center_depth(depth)
+            if not truth.hit or abs(measured - truth.distance_m) <= DEPTH_TOL_M:
+                # With nothing to range against there is nothing to wait for; the tests that need it skip.
+                problem = None
+                if time.monotonic() - start >= LEVEL_WARM_UP_S:
+                    break
+            else:
+                problem = f"center depth {measured:.3f} m, but {truth.actor} is {truth.distance_m:.3f} m away"
+    finally:
+        for stream, future in zip(streams, pending or [None] * len(streams)):
+            await _close(stream, future)
+    return problem
+
+
 @pytest.fixture(scope="session")
 def readback_level(sim_server):
     """Load the plugin's test level once for the whole session.
@@ -228,11 +300,20 @@ def readback_level(sim_server):
     _load_level_and_wait()
 
     # A level's first frames can render before it is ready to (sky capture, shader and mesh setup), so
-    # a capture a few frames after the load can come back without the scene in it. Let it run for a
-    # moment first. Nothing else gives it that time: a stepping client gets one frame per step.
+    # a capture a few frames after the load can come back without the scene in it. Let it run until a
+    # camera sees it. Nothing else gives it that time: a stepping client gets one frame per step.
     tc.set_time_mode(time_mode=Time.TM_WALL_CLOCK)
     tc.play()
-    time.sleep(LEVEL_WARM_UP_S)
+    cam = _find_camera()
+    if cam is None:
+        time.sleep(LEVEL_WARM_UP_S)
+    else:
+        _park_camera(cam.owner)
+        problem = asyncio.run(_wait_for_scene(cam.owner, cam.name))
+        if problem:
+            # Not a failure here, which would take every test in this file with it. The ones this
+            # matters to say what they saw.
+            warnings.warn(f"{LEVEL} was not in {cam.name}'s view after {SCENE_TIMEOUT_S:.0f}s: {problem}")
 
     # Left loaded on purpose. Reloading on teardown would cost another transition, and the tests
     # that follow in this session are better off on a level that has a sensor rig in it.
@@ -303,17 +384,7 @@ def camera_rig(readback_level, fixed_step):
     when the level has none. Either way the camera is repositioned at the start of every test, so
     one test's motion cannot carry into the next.
     """
-    def find_camera():
-        return next(
-            (
-                sensor
-                for sensor in ts.get_available_sensors().available_sensors
-                if SensorsPb.MT_COLOR_IMAGE in sensor.measurement_types
-            ),
-            None,
-        )
-
-    cam = find_camera()
+    cam = _find_camera()
     spawned_owner = None
     if cam is None:
         spawned = tw.spawn_actor(
@@ -324,19 +395,14 @@ def camera_rig(readback_level, fixed_step):
         )
         spawned_owner = spawned.name
         assert spawned_owner, f"could not spawn {RIG_TYPE}"
-        cam = find_camera()
+        cam = _find_camera()
     if cam is None:
         pytest.skip(
             f"No camera found on {LEVEL} and none could be spawned from {RIG_TYPE}. The level "
             "should contain a sensor rig."
         )
 
-    tw.set_actor_transform(
-        actor=cam.owner,
-        transform=Geometry.Transform(
-            location=_vec(*RIG_ORIGIN), rotation=Geometry.Rotation(r=0.0, p=0.0, y=0.0)
-        ),
-    )
+    _park_camera(cam.owner)
 
     try:
         yield cam.owner, cam.name
