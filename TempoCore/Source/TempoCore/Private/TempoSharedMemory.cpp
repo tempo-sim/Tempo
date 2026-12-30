@@ -161,6 +161,10 @@ namespace
 	}
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+std::atomic<int32> FTempoSharedMemoryStream::NumSegmentsToFail{0};
+#endif
+
 struct FTempoSharedMemoryStream::FSegment
 {
 	ANSICHAR Name[MaxNameLength] = {};
@@ -226,6 +230,13 @@ struct FTempoSharedMemoryStream::FSegment
 	static TUniquePtr<FSegment> Make(uint32 SlotCount, uint64 SlotSize)
 	{
 #if TEMPO_HAS_SHARED_MEMORY
+#if WITH_DEV_AUTOMATION_TESTS
+		if (NumSegmentsToFail > 0)
+		{
+			--NumSegmentsToFail;
+			return nullptr;
+		}
+#endif
 		static std::atomic<uint32> Counter{0};
 		TUniquePtr<FSegment> Segment = MakeUnique<FSegment>();
 		Segment->SlotCount = SlotCount;
@@ -272,7 +283,7 @@ private:
 		}
 		if (Fd < 0)
 		{
-			UE_LOG(LogTempoCore, Warning, TEXT("Could not create a shared-memory segment: %hs. Streams go inline."), strerror(errno));
+			UE_LOG(LogTempoCore, Warning, TEXT("Could not create a shared-memory segment: %hs. Messages that need it go inline."), strerror(errno));
 			bUnlinked = true;
 			return false;
 		}
@@ -287,7 +298,7 @@ private:
 		close(Fd);
 		if (Mapped == MAP_FAILED)
 		{
-			UE_LOG(LogTempoCore, Warning, TEXT("Could not size a %.1f MB shared-memory segment (is /dev/shm full?). Streams go inline."),
+			UE_LOG(LogTempoCore, Warning, TEXT("Could not size a %.1f MB shared-memory segment (is /dev/shm full?). Messages that need it go inline."),
 				Size / 1.e6);
 			return false;
 		}
@@ -314,7 +325,7 @@ private:
 		}
 		if (!Mapping)
 		{
-			UE_LOG(LogTempoCore, Warning, TEXT("Could not create a %.1f MB shared-memory segment (error %u). Streams go inline."),
+			UE_LOG(LogTempoCore, Warning, TEXT("Could not create a %.1f MB shared-memory segment (error %u). Messages that need it go inline."),
 				Size / 1.e6, static_cast<uint32>(GetLastError()));
 			bUnlinked = true;
 			return false;
@@ -322,7 +333,7 @@ private:
 		Base = static_cast<uint8*>(MapViewOfFile(Mapping, FILE_MAP_ALL_ACCESS, 0, 0, static_cast<SIZE_T>(Size)));
 		if (!Base)
 		{
-			UE_LOG(LogTempoCore, Warning, TEXT("Could not map a %.1f MB shared-memory segment (error %u). Streams go inline."),
+			UE_LOG(LogTempoCore, Warning, TEXT("Could not map a %.1f MB shared-memory segment (error %u). Messages that need it go inline."),
 				Size / 1.e6, static_cast<uint32>(GetLastError()));
 			return false;
 		}
@@ -440,10 +451,16 @@ FTempoSharedMemoryStream::FSegment* FTempoSharedMemoryStream::EnsureSegment(uint
 	{
 		return Current.Get();
 	}
+	const uint64 NewSlotSize = AlignUp(SlotSize, SlotSizeGranularity);
+	if (NewSlotSize >= FailedSlotSize)
+	{
+		return nullptr;
+	}
 	const uint32 SlotCount = static_cast<uint32>(FMath::Clamp(CVarSharedMemorySlots.GetValueOnAnyThread(), 1, 64));
-	TUniquePtr<FSegment> Segment = FSegment::Make(SlotCount, AlignUp(SlotSize, SlotSizeGranularity));
+	TUniquePtr<FSegment> Segment = FSegment::Make(SlotCount, NewSlotSize);
 	if (!Segment)
 	{
+		FailedSlotSize = NewSlotSize;
 		return nullptr;
 	}
 	if (Current)

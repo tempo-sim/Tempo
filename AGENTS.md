@@ -92,6 +92,14 @@ frame is part-way through, its requests are held until the stepping client's Ste
 if none comes within `Tempo.StepWaitTimeoutMs`, the game frame runs the rest of its steps), and
 they're handled in its frame. Per-step work belongs on `ATempoWorldSettings::OnStep`.
 
+**Large stream payloads go through shared memory** to a client on the same machine, by default.
+`FTempoSharedMemoryStream` (`TempoSharedMemory.h`, which documents the layout) moves a streaming
+response's top-level singular `bytes` fields of 64 KiB or more into a per-stream ring, and the generated
+wrappers put them back; anything it can't move goes inline. Handlers and `.proto` files don't know about it.
+The rule for which fields are eligible is repeated in the server, `_shared_memory.py` and the three
+RPC generators, and the layout in the server and the three clients' `shared_memory` files: change them
+together. User docs: `docs/clients/connecting.md#shared-memory`.
+
 ---
 
 ## 4. Codegen pipeline

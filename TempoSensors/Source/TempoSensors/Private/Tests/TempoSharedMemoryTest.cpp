@@ -305,4 +305,31 @@ bool FTempoSharedMemoryResizeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoSharedMemoryResizeFailureTest, "Tempo.Sensors.SharedMemory.FailedResizeIsNotRetried", TempoSharedMemoryTestFlags)
+bool FTempoSharedMemoryResizeFailureTest::RunTest(const FString& Parameters)
+{
+	ON_SCOPE_EXIT { FTempoSharedMemoryStream::NumSegmentsToFail = 0; };
+
+	TUniquePtr<FTempoSharedMemoryStream> Stream = FTempoSharedMemoryStream::Create(TempoSensors::LidarScanSegment::descriptor());
+	const TempoSensors::LidarScanSegment SmallScan = MakeScan(64 * 1024, 1);
+	const TempoSensors::LidarScanSegment MediumScan = MakeScan(128 * 1024, 2);
+	const TempoSensors::LidarScanSegment LargeScan = MakeScan(256 * 1024, 3);
+	const TUniquePtr<FClientMapping> Attached = Handshake(*this, *Stream, SmallScan);
+
+	TempoSensors::LidarScanSegment Envelope;
+	FTempoSharedMemoryStream::NumSegmentsToFail = 1;
+	TestFalse(TEXT("a larger scan goes inline when its segment can't be made"), Stream->Encode(LargeScan, Envelope));
+	TestEqual(TEXT("making the segment was tried"), FTempoSharedMemoryStream::NumSegmentsToFail.load(), 0);
+	// A segment could be made now, so going inline means it was not tried.
+	TestFalse(TEXT("the next one goes inline without trying again"), Stream->Encode(LargeScan, Envelope));
+
+	FRef SmallRef, MediumRef;
+	TestTrue(TEXT("a scan that fits the current segment still uses it"), Stream->Encode(SmallScan, Envelope));
+	TestTrue(TEXT("by reference"), ParseRef(Envelope.distances_m(), SmallRef));
+	TestTrue(TEXT("a segment smaller than the one that failed is still tried"), Stream->Encode(MediumScan, Envelope));
+	TestTrue(TEXT("and used"), ParseRef(Envelope.distances_m(), MediumRef));
+	TestNotEqual(TEXT("in a segment of its own"), MediumRef.Name, SmallRef.Name);
+	return true;
+}
+
 #endif

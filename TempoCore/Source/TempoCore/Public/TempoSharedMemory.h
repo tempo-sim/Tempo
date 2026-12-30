@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 
+#include <atomic>
 #include <string>
 
 namespace google::protobuf_tempo
@@ -59,7 +60,9 @@ namespace grpc
 //
 // All the references in one message point into the same slot, which the client frees once it has
 // restored every field. A message too large for the ring's slots moves the stream to a new, larger
-// segment, which its references name; the client maps it and drops the one before.
+// segment, which its references name; the client maps it and drops the one before. If that segment can't
+// be made, messages too large for the current one go inline for the rest of the stream, and those that
+// fit still use it.
 //
 // The server unlinks a segment's name as soon as the client has attached, so nothing is left behind if
 // either process dies after that.
@@ -94,6 +97,11 @@ public:
 	// Releases every segment. Encode returns false from here on.
 	void Close();
 
+#if WITH_DEV_AUTOMATION_TESTS
+	// Makes this many of the next segments fail to be made, as they do when the system is out of shared memory.
+	static std::atomic<int32> NumSegmentsToFail;
+#endif
+
 private:
 	struct FSegment;
 
@@ -116,5 +124,8 @@ private:
 	bool bClientAttached = false;
 	uint64 NextSequence = 1;
 	uint32 NextSlot = 0;
+	// The smallest slot size a segment could not be made for. Not tried again on this stream: each attempt
+	// costs system calls and a warning, and there would be one per message.
+	uint64 FailedSlotSize = MAX_uint64;
 	bool bClosed = false;
 };

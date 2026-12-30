@@ -33,6 +33,18 @@ Tempo's plugin settings live in **Project Settings → Plugins**, and are stored
 | `MaxEventProcessingTimeMicroSeconds` | `int32` | `1000` | How long to spend processing gRPC events each tick. **Ignored in Fixed Step mode**, where all received events are processed every tick. 1–10000. |
 | `MaxEventWaitTimeNanoSeconds` | `int32` | `1000` | How long to wait for an event to arrive on each check. 1–10000. |
 
+### Shared memory
+
+Console variables, not Project Settings: set them under `[SystemSettings]` in
+`Config/DefaultEngine.ini`, in the console, or with the `set_console_variable` RPC. See
+[Shared memory](../clients/connecting.md#shared-memory).
+
+| Variable | Default | What it does |
+|---|---|---|
+| `Tempo.SharedMemory` | `1` | Whether to offer shared memory to clients on the same machine, for large `bytes` fields. Applies to streams opened after it changes. |
+| `Tempo.SharedMemory.MinBytes` | `65536` | The smallest `bytes` field that goes through shared memory. Smaller ones go over gRPC. |
+| `Tempo.SharedMemory.Slots` | `3` | Messages each stream's buffer holds, 1 to 64. More tolerates a burstier client and uses proportionally more memory. Applies to buffers made after it changes. |
+
 ### Packaging
 
 | Setting | Type | Default | What it does |

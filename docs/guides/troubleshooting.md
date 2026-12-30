@@ -160,6 +160,17 @@ false or pass `-AllowServerStartFailure` for a single run.
 
 [:octicons-arrow-right-24: Server settings](../reference/settings.md#server)
 
+### "Tempo shared memory is unavailable"
+
+The client is on the sim's machine but can't open its shared memory, usually because it is in a
+container with its own `/dev/shm`, or runs as another user. Nothing is lost: payloads arrive over gRPC
+instead. Share `/dev/shm`, or set `TEMPO_SHARED_MEMORY=0` in the client to silence the warning.
+
+The sim's own warning, `Could not size a ... shared-memory segment (is /dev/shm full?)`, means the
+memory ran out. Enlarge it (`--shm-size` in Docker) or stream less.
+
+[:octicons-arrow-right-24: Shared memory](../clients/connecting.md#shared-memory)
+
 ### An async stream dies when I call the API from another thread
 
 The gRPC channel is bound to the event loop that created it. Calling the **synchronous**

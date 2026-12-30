@@ -76,6 +76,9 @@ These differ from the first draft of this plan:
   the queue copy for shared-memory streams without changing `TResponseDelegate`. The `MoveTemp`
   change would have broken every handler that binds a member function with a `const&` signature,
   and several sensors answer many streams from one response.
+- **A resize that fails is not retried.** If the larger segment can't be made, the stream remembers that
+  slot size and sends messages that need it inline, without another attempt or warning. Messages that
+  fit the current segment still use it, and a new stream tries afresh.
 - **Names are unlinked once the client attaches.** The client sets the header's `attached` word after
   mapping a segment, and the server unlinks the name on its next message. Nothing is left in
   `/dev/shm` after that, even if either process crashes. So no PID-based cleanup sweep is needed.
@@ -299,7 +302,7 @@ through their RMW without Tempo's involvement.
 ## Tests
 
 Built: `Tempo.Sensors.SharedMemory.*` (handshake, round trip, ring full goes inline, resize and
-unlinking); unit tests of the Rust reader (`cargo test --lib shared_memory`); `Tests/Rust/examples/shared_memory.rs`
+unlinking, a failed resize); unit tests of the Rust reader (`cargo test --lib shared_memory`); `Tests/Rust/examples/shared_memory.rs`
 and `Tests/Cpp/shared_memory.cc`, which compare a camera's captures over shared memory and through a
 raw stub against a rendering sim;
 `Tests/Python/test_shared_memory.py` (the client reader, against a segment written by the test, in
