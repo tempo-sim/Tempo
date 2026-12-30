@@ -1,11 +1,15 @@
 // Copyright Tempo Simulation, LLC. All Rights Reserved
 
 #include "TempoLidar.h"
+#include "TempoMultiViewCapture.h"
 
+#include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
+#include "RenderingThread.h"
 
 // Tests for the decode of a depth-only lidar read (FLidarPixelDepthOnly), which has no rendered normal,
-// label or reflectivity to go by. They need no RHI and no world.
+// label or reflectivity to go by, and for the engine setting its capture needs. They need no RHI and no
+// world.
 // Run via Scripts/Test.sh Tempo.Sensors.LidarDepthOnly.
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -105,6 +109,53 @@ bool FTempoLidarDepthOnlySkyTest::RunTest(const FString& Parameters)
 	TempoSensors::LidarScanSegment Segment;
 	TestTrue(TEXT("decoded"), DecodeOneBeam([](double, double) { return 1e8; }, FVector::ForwardVector, Segment));
 	TestEqual(TEXT("no return"), FloatOf(Segment.distances_m()), 0.0f);
+	return true;
+}
+
+// The engine setting that stops a scene depth capture after the depth pass is on for the render commands
+// issued inside the scope and no others, or a project's own scene depth captures would lose moving objects.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoLidarDepthOnlySettingScopeTest,
+	"Tempo.Sensors.LidarDepthOnly.EngineSettingIsScoped", TempoLidarDepthOnlyTestFlags)
+bool FTempoLidarDepthOnlySettingScopeTest::RunTest(const FString& Parameters)
+{
+	IConsoleVariable* Setting = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SceneCapture.DepthPrepassOptimization"));
+	if (!TestNotNull(TEXT("the engine has the setting"), Setting))
+	{
+		return false;
+	}
+	const auto SetBy = [Setting]() { return static_cast<uint32>(Setting->GetFlags() & ECVF_SetByMask); };
+	const auto ReadOnRenderThread = [Setting](int32& Out)
+	{
+		ENQUEUE_RENDER_COMMAND(TempoReadDepthPrepassOptimization)([Setting, &Out](FRHICommandListImmediate&) { Out = Setting->GetInt(); });
+	};
+	const int32 Original = Setting->GetInt();
+
+	for (const int32 ProjectValue : { 0, 1 })
+	{
+		Setting->SetWithCurrentPriority(ProjectValue, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability);
+		const uint32 ProjectSetBy = SetBy();
+		int32 Before = -1, Inside = -1, Disabled = -1, After = -1;
+		ReadOnRenderThread(Before);
+		{
+			TempoMultiViewCapture::FScopedStopAfterDepthPass Scope(true);
+			ReadOnRenderThread(Inside);
+		}
+		{
+			TempoMultiViewCapture::FScopedStopAfterDepthPass Scope(false);
+			ReadOnRenderThread(Disabled);
+		}
+		ReadOnRenderThread(After);
+		FlushRenderingCommands();
+
+		const FString What = FString::Printf(TEXT("project value %d"), ProjectValue);
+		TestEqual(*FString::Printf(TEXT("%s: before"), *What), Before, ProjectValue);
+		TestEqual(*FString::Printf(TEXT("%s: inside"), *What), Inside, 1);
+		TestEqual(*FString::Printf(TEXT("%s: in a disabled scope"), *What), Disabled, ProjectValue);
+		TestEqual(*FString::Printf(TEXT("%s: after"), *What), After, ProjectValue);
+		TestEqual(*FString::Printf(TEXT("%s: set-by priority"), *What), SetBy(), ProjectSetBy);
+	}
+
+	Setting->SetWithCurrentPriority(Original, NAME_None, ECVF_SetByConsole, ECVF_SetByScalability);
 	return true;
 }
 

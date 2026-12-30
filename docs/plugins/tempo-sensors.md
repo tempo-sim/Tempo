@@ -244,10 +244,15 @@ This needs all of the following. Otherwise the lidar renders as usual:
 Without materials, `reflectivities` and `labels` are 0, and `intensities` follow the angle of the surface
 but not its normal map. Ranges come from the same surfaces, but beams that graze an edge can differ.
 
-!!! note "It turns on an experimental engine setting"
-    The first lidar to skip materials sets `r.SceneCapture.DepthPrepassOptimization` to 1 for the whole
-    sim, so a project's own scene depth captures stop after the depth pass too. Set
-    `Tempo.Lidar.DepthOnly 0` to keep every lidar rendering materials.
+!!! warning "Water and hair strands are not seen"
+    Unreal leaves two things out of a capture that stops after the depth pass: surfaces with the Single
+    Layer Water shading model, which the Water plugin's water bodies use, and grooms rendered as strands.
+    Beams pass through them and return what is behind, such as the riverbed. Where a client needs returns
+    from them, leave out `exclude_reflectivities`, or set `Tempo.Lidar.DepthOnly 0` to keep every lidar
+    rendering materials.
+
+It uses an experimental engine setting, `r.SceneCapture.DepthPrepassOptimization`, turned on only while the
+lidar's own captures render. A project's own scene depth captures are not affected.
 
 ### Participating media: dust, smoke and fog { #participating-media }
 

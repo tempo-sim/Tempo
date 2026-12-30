@@ -180,11 +180,33 @@ namespace TempoMultiViewCapture
 	// bottom by the skew.
 	TEMPOSENSORS_API FVector2f GetScreenToViewSpaceOffset(const FMatrix& ProjectionMatrix);
 
-	// Whether the scene's depth pass can draw every opaque and masked primitive, so a SCS_SceneDepth capture
-	// that stops after it misses nothing. False when it draws only occluders. With the engine's default,
-	// r.VelocityOutputPass=0, it leaves moving primitives to the velocity pass, which such a capture never
-	// reaches, unless the view's settings went through KeepMovingPrimitivesInDepthPass.
+	// Whether the scene's depth pass can draw every opaque and masked primitive. False when it draws only
+	// occluders. With the engine's default, r.VelocityOutputPass=0, it leaves moving primitives to the
+	// velocity pass, which a capture that stops after the depth pass never reaches, unless the view's
+	// settings went through KeepMovingPrimitivesInDepthPass. Such a capture misses two things whatever this
+	// says: Single Layer Water, whose depth the engine draws to a texture it then doesn't capture, and
+	// groom strands, which reach the scene depth only when hair is composed.
 	TEMPOSENSORS_API bool CanDepthPassBeComplete(const FSceneInterface* Scene);
+
+	// Game thread. Makes the SCS_SceneDepth captures issued while it lives stop after the depth pass, by
+	// turning r.SceneCapture.DepthPrepassOptimization on for them alone. The variable is applied on the
+	// render thread in order with the render commands, so no other scene depth capture renders with it. One
+	// the project turned on itself is left on.
+	//
+	// The renderer's constructor also reads it, on the game thread and so before it applies, to turn off
+	// occlusion queries. A caller must set the DisableOcclusionQueries show flag for its captures itself.
+	class TEMPOSENSORS_API FScopedStopAfterDepthPass
+	{
+	public:
+		explicit FScopedStopAfterDepthPass(bool bEnable);
+		~FScopedStopAfterDepthPass();
+
+		FScopedStopAfterDepthPass(const FScopedStopAfterDepthPass&) = delete;
+		FScopedStopAfterDepthPass& operator=(const FScopedStopAfterDepthPass&) = delete;
+
+	private:
+		IConsoleVariable* Optimization = nullptr;
+	};
 
 	// Makes a view with these settings have no primitive with a velocity of its own, so the depth pass draws
 	// the moving ones too. Only for a view whose velocities nothing reads.

@@ -72,8 +72,7 @@ namespace
 
 	TAutoConsoleVariable<bool> CVarLidarDepthOnly(
 		TEXT("Tempo.Lidar.DepthOnly"), true,
-		TEXT("Whether a lidar whose clients read neither labels nor reflectivities stops rendering after the depth pass. ")
-		TEXT("Turns r.SceneCapture.DepthPrepassOptimization on when it first does."),
+		TEXT("Whether a lidar whose clients read neither labels nor reflectivities stops rendering after the depth pass."),
 		ECVF_Default);
 
 	bool NeedsMaterials(const FLidarScanRequest& Req)
@@ -1512,17 +1511,6 @@ void UTempoLidar::SetDepthOnly(bool bDepthOnlyIn)
 	UE_LOG(LogTempoSensors, Display, TEXT("Setting owner: %s lidar: %s depth only: %d"), *GetOwnerName(), *GetSensorName(), bDepthOnlyIn);
 
 	bDepthOnly = bDepthOnlyIn;
-	if (bDepthOnly)
-	{
-		// Without this a scene depth capture still renders materials and lighting.
-		if (IConsoleVariable* Optimization = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SceneCapture.DepthPrepassOptimization")))
-		{
-			if (Optimization->GetInt() == 0)
-			{
-				Optimization->Set(1, ECVF_SetByCode);
-			}
-		}
-	}
 	for (FTempoLidarTile& Tile : Tiles)
 	{
 		Tile.bCameraCut = true;
@@ -1953,6 +1941,9 @@ void UTempoLidar::RenderCapture()
 	}
 	{
 		TempoMultiViewCapture::FScopedVolumetricFogHistoryRescale ScopedFogHistory(MaxExtrapolationFactor);
+		// Without this a scene depth capture still renders materials and lighting.
+		TempoMultiViewCapture::FScopedStopAfterDepthPass ScopedStopAfterDepthPass(bDepthOnly);
+		ShowFlags.SetDisableOcclusionQueries(bDepthOnly);
 		TempoMultiViewCapture::RenderTiles(Scene, this, SharedTextureTarget, ViewSetups,
 			bDepthOnly ? ESceneCaptureSource::SCS_SceneDepth : ESceneCaptureSource::SCS_FinalColorLDR);
 	}
