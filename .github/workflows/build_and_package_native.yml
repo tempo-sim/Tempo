@@ -547,6 +547,12 @@ jobs:
         # for a command that tests the socket transport (a bare name would resolve into a per-user directory
         # the two jobs share).
         export TEMPO_SERVER_PORT=$((10000 + ${UNREAL_VERSION//./})) TEMPO_CI_SOCKET="/tmp/tempo-ci-$UNREAL_VERSION.sock"
+        # A sim with TempoROS hangs at exit on the CI Macs without this. CycloneDDS wakes a receive thread by
+        # sending itself a UDP packet and then joins it, and the packet never arrives there (most likely macOS's
+        # Local Network privacy). With one receive thread it signals through a local pipe instead.
+        if [ "$RUNNER_OS" = macOS ]; then
+          export CYCLONEDDS_URI='<CycloneDDS><Domain id="any"><Internal><MultipleReceiveThreads>false</MultipleReceiveThreads></Internal></Domain></CycloneDDS>'
+        fi
         export TEMPO_SIM_STARTUP_TIMEOUT_S=300 TEMPO_SIM_RENDER=0
         REPORTS="$RUNNER_TEMP/test-reports"; rm -rf "$REPORTS"; mkdir -p "$REPORTS"
         cd "$CI_BUILD/$CHECKOUT_PATH"
