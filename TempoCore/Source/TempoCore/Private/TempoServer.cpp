@@ -357,24 +357,48 @@ void FTempoServer::Deinitialize()
 	static constexpr gpr_timespec MaxShutdownWaitTime {0, MaxShutdownTimeNanoSeconds, GPR_TIMESPAN};
 	Server->Shutdown(MaxShutdownWaitTime);
 	StreamCompletionQueue->Shutdown();
-	StreamThread->Join();
-	StreamThread.Reset();
-	StreamCompletionQueue.Reset();
-	StreamEvents.Empty();
-	CompletionQueue->Shutdown();
 
-	// Flush (and discard) all pending events (until we get the shutdown event).
-	int32* Tag;
-	bool bOk;
-	while (CompletionQueue->Next(reinterpret_cast<void**>(&Tag), &bOk))
+	// Discards one of CompletionQueue's events, and returns whether it was the stream thread's wake.
+	const auto DiscardEvent = [this](const int32* Tag, bool bOk)
 	{
-		if (!bOk && Tag != &StreamWakeTag)
+		if (Tag == &StreamWakeTag)
+		{
+			return true;
+		}
+		if (!bOk)
 		{
 			// gRPC gives us one event per tag with bOk=false to clean up.
 			RequestManagers.Remove(*Tag);
 		}
+		return false;
+	};
+
+	// Drain CompletionQueue before waiting for the stream thread. Every streaming request still waiting for a
+	// client keeps StreamCompletionQueue open, shut down or not, until its event is taken from CompletionQueue,
+	// where the server's shutdown just put it. Until then the stream thread's Next does not return.
+	//
+	// The stream thread still runs, and must not set its alarm on a queue that is shut down. Marking the wake
+	// pending keeps it from setting it again. If it was pending already, its event is in the queue or about to
+	// be, so take that before shutting the queue down.
+	int32* Tag;
+	bool bOk;
+	bool bStreamWakeDue = bStreamWakePending.exchange(true);
+	while (bStreamWakeDue && CompletionQueue->Next(reinterpret_cast<void**>(&Tag), &bOk))
+	{
+		bStreamWakeDue = !DiscardEvent(Tag, bOk);
 	}
-	// Its event, if it was set, was taken above.
+	CompletionQueue->Shutdown();
+	// Flush (and discard) all pending events (until we get the shutdown event).
+	while (CompletionQueue->Next(reinterpret_cast<void**>(&Tag), &bOk))
+	{
+		DiscardEvent(Tag, bOk);
+	}
+
+	// Only now, with the stream thread done with them, may the streams' managers and the alarm go.
+	StreamThread->Join();
+	StreamThread.Reset();
+	StreamCompletionQueue.Reset();
+	StreamEvents.Empty();
 	StreamWakeAlarm.Reset();
 	bStreamWakePending = false;
 
@@ -405,6 +429,10 @@ void FTempoServer::Reinitialize()
 		}
 	}
 	Deinitialize();
+	// After a failed start there is nothing to deinitialize, but the services belong to the server that never
+	// started, and gRPC aborts if they are registered with another. Drop them, so Initialize registers new ones.
+	RequestManagers.Empty();
+	Services.Empty();
 	Initialize();
 	for (const auto& PreviouslyActiveService : PreviouslyActiveServices)
 	{

@@ -69,6 +69,10 @@ PACKAGED_BINARY = os.environ.get("TEMPO_PACKAGED_BINARY", "")
 STARTUP_TIMEOUT_S = float(os.environ.get("TEMPO_SIM_STARTUP_TIMEOUT_S", "300"))
 # A crash this soon after launch is a startup crash, not one in anything a test does.
 EARLY_CRASH_WINDOW_S = 30.0
+# How long a sim has to end once it has accepted quit(). It takes a few seconds; the rest is for a loaded machine.
+EXIT_TIMEOUT_S = 60.0
+
+
 def _env_seconds(name, default):
     """A duration in seconds from the environment: unset or empty is the default, 0 is none."""
     raw = os.environ.get(name, "").strip()
@@ -236,19 +240,30 @@ def sim_server(pytestconfig):
     yield proc
 
     # Graceful shutdown first, then escalate. Briefly: a wedged sim never answers.
+    if proc.poll() is not None:
+        return
+    quit_accepted = False
     try:
         with tempo_sim.with_request_timeout(10.0):
             tc.quit()
+        quit_accepted = True
     except Exception:
         pass
     try:
-        proc.wait(timeout=20)
+        proc.wait(timeout=EXIT_TIMEOUT_S if quit_accepted else 20)
+        return
     except subprocess.TimeoutExpired:
         proc.terminate()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
+    # A sim that took the quit and never ended is a failure, not something to clean up quietly: the server's
+    # shutdown once hung on every exit, and nothing noticed because this killed it.
+    if quit_accepted:
+        pytest.fail(f"The sim accepted quit() but was still running {EXIT_TIMEOUT_S:.0f}s later. "
+                    f"Log tail:\n{_tail(log.name)}")
 
 
 @pytest.fixture
