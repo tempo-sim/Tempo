@@ -52,7 +52,7 @@ on:
         required: true
       unreal_version:
         type: string
-        description: Which Unreal version to build for (5.7 and 5.8 are supported). Resolved to an engine install through the machine contract above.
+        description: Which Unreal version to build for (5.7, 5.8 and 5.9 are supported). Resolved to an engine install through the machine contract above.
         default: '5.8'
       project_root:
         type: string
@@ -182,8 +182,8 @@ jobs:
     - name: Validate Inputs
       run: |
         case "$UNREAL_VERSION" in
-          "5.7"|"5.8") ;;
-          *) echo "::error::Invalid Unreal version '$UNREAL_VERSION'. Only 5.7 and 5.8 are supported."; exit 1 ;;
+          "5.7"|"5.8"|"5.9") ;;
+          *) echo "::error::Invalid Unreal version '$UNREAL_VERSION'. Only 5.7, 5.8 and 5.9 are supported."; exit 1 ;;
         esac
 
     # Machine health first, so a broken machine reads as one ("machine needs attention") rather than as a

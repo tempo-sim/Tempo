@@ -71,6 +71,27 @@ public class TempoAgentsEditor : TempoModuleRules
 		GenerateEngineDerivedSources();
 	}
 
+	// The same interpreter TempoCore/Scripts/FindEnginePython.sh finds.
+	private string GetEnginePython()
+	{
+#if UE_5_9_OR_LATER
+		// UE 5.9 put the Python version in the path.
+		string Platform = BuildHostPlatform.Current.Platform.ToString();
+		return EnginePythonLocation.GetInterpreter(Platform)?.FullName ?? "";
+#else
+		string PythonDirectory = Path.Combine(EngineDirectory, "Binaries", "ThirdParty", "Python3");
+		if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64)
+		{
+			return Path.Combine(PythonDirectory, "Win64", "python.exe");
+		}
+		if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
+		{
+			return Path.Combine(PythonDirectory, "Mac", "bin", "python3");
+		}
+		return Path.Combine(PythonDirectory, "Linux", "bin", "python3");
+#endif
+	}
+
 	// Part of this module's source is generated from the engine's (see EngineDerived/README.md).
 	// The plugin's pre-build step is what keeps it up to date and fails the build when it cannot be.
 	// But UBT skips a pre-build step in the build that first learns of it (one whose cached makefile
@@ -79,24 +100,10 @@ public class TempoAgentsEditor : TempoModuleRules
 	// failure must not end things, such as project file generation.
 	private void GenerateEngineDerivedSources()
 	{
-		string PythonRelativePath;
-		if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64)
-		{
-			PythonRelativePath = Path.Combine("Win64", "python.exe");
-		}
-		else if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Mac)
-		{
-			PythonRelativePath = Path.Combine("Mac", "bin", "python3");
-		}
-		else
-		{
-			PythonRelativePath = Path.Combine("Linux", "bin", "python3");
-		}
-
 		string PluginDirectory = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", ".."));
 		ProcessStartInfo StartInfo = new ProcessStartInfo
 		{
-			FileName = Path.Combine(EngineDirectory, "Binaries", "ThirdParty", "Python3", PythonRelativePath),
+			FileName = GetEnginePython(),
 			UseShellExecute = false,
 			RedirectStandardOutput = true,
 			RedirectStandardError = true,

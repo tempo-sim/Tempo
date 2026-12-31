@@ -51,7 +51,7 @@ several `.edits` files per engine file is the normal state.
 2. Store the changes:
 
    ```
-   <EngineDir>/Binaries/ThirdParty/Python3/<Platform>/bin/python3 \
+   TempoCore/Scripts/EnginePython.sh <EngineDir> \
        TempoAgents/Content/Python/gen_engine_derived.py <EngineDir> <path to TempoAgents> --extract
    ```
 

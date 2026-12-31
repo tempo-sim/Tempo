@@ -81,10 +81,11 @@ ROS topics and services. It ships with Tempo but is **opt-in**.
 | | Supported |
 |---|---|
 | Operating system | Linux (Ubuntu 22.04 and 24.04), macOS 13.0 "Ventura" or newer (Apple silicon only), Windows 10 and 11 |
-| Unreal Engine | 5.6, 5.7 and 5.8 |
-| ROS 2 | [Humble](https://docs.ros.org/en/humble/index.html) |
+| Unreal Engine | 5.7, 5.8 and 5.9 |
+| ROS 2 | [Jazzy](https://docs.ros.org/en/jazzy/index.html) |
 
-Note that TempoROS still supports UE 5.6, which the rest of Tempo no longer does.
+For ROS 2 Humble or UE 5.6, TempoROS has an unmaintained
+[`humble`](https://github.com/tempo-sim/TempoROS/tree/humble) branch.
 
 ## Setup
 

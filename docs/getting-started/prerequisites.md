@@ -5,7 +5,7 @@
 | | Supported |
 |---|---|
 | **Operating system** | Linux (Ubuntu 22.04 and 24.04), macOS 15.0 or newer (Apple silicon only), Windows 10 and 11 |
-| **Unreal Engine** | 5.7 and 5.8 |
+| **Unreal Engine** | 5.7, 5.8 and 5.9 |
 
 ## Install the prerequisites
 

@@ -6,6 +6,7 @@
 #include "MassTrafficDamageRepairProcessor.h"
 #include "MassTrafficParkedVehicleVisualizationProcessor.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "MassActorSubsystem.h"
@@ -225,7 +226,7 @@ void UMassTrafficVehicleUpdateCustomVisualizationProcessor::Execute(FMassEntityM
 	EntityQuery.ForEachEntityChunk(ExecutionContext, [this](FMassExecutionContext& Context)
 	{
 		// Get mutable ISMInfos to append instances & custom data to
-		UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+		UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>());
 		check(RepresentationSubsystem);
 		const FMassInstancedStaticMeshInfoArrayView ISMInfo = RepresentationSubsystem->GetMutableInstancedStaticMeshInfos();
 

@@ -65,6 +65,12 @@ public class MassTraffic : ModuleRules
 			PublicDependencyModuleNames.Add("MassCore");
 		}
 
+		// UE 5.9 moved FMassNetworkIDFragment from MassReplication into a new MassNetwork module.
+		if (Target.Version.MajorVersion == 5 && Target.Version.MinorVersion >= 9)
+		{
+			PublicDependencyModuleNames.Add("MassNetwork");
+		}
+
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{

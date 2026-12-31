@@ -12,24 +12,24 @@ ENGINE_DIR="${1//\\//}"
 PROJECT_ROOT="${2//\\//}"
 PLUGIN_ROOT="${3//\\//}"
 
-# Using the Python that comes with Unreal
+SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+
 if [[ "$OSTYPE" = "msys"* || "$OSTYPE" = "cygwin"* ]]; then
   # Convert Windows-style paths to Unix
   ENGINE_DIR=$(cygpath -a "$ENGINE_DIR")
   PROJECT_ROOT=$(cygpath -a "$PROJECT_ROOT")
   PLUGIN_ROOT=$(cygpath -a "$PLUGIN_ROOT")
-  PYTHON_DIR="$ENGINE_DIR/Binaries/ThirdParty/Python3/Win64"
-elif [[ "$OSTYPE" = "darwin"* ]]; then
-  PYTHON_DIR="$ENGINE_DIR/Binaries/ThirdParty/Python3/Mac/bin"
-elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
-  PYTHON_DIR="$ENGINE_DIR/Binaries/ThirdParty/Python3/Linux/bin"
+fi
+
+# Using the Python that comes with Unreal
+PYTHON_DIR=$(dirname "$("$SCRIPT_DIR/FindEnginePython.sh" "$ENGINE_DIR")")
+
+if [[ "$OSTYPE" = "linux-gnu"* ]]; then
   # Unreal's Python seems to have it's include directory configured incorrectly (`python3-config --include` returns a
   # path to Engine/Binaries/ThirdParty, but the correct include directory is in Engine/Source/ThirdParty).
   # So, we help pip find it, which it may need to in order to build any dependencies from source, with CPATH
-  export CPATH="$CPATH:$UNREAL_ENGINE_PATH/Engine/Source/ThirdParty/Python3/Linux/include"
-else
-  echo "[Tempo Prebuild] ERROR: Unsupported platform (OSTYPE=$OSTYPE)" >&2
-  exit 1
+  PYTHON_SDK_DIR=$(dirname "${PYTHON_DIR/\/Binaries\/ThirdParty\//\/Source\/ThirdParty\/}")
+  export CPATH="$CPATH:$PYTHON_SDK_DIR/include"
 fi
 
 # Create (unless a TempoEnv with the same Python already exists) and activate the virtual environment to generate the API.

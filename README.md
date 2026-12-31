@@ -15,7 +15,7 @@ Tempo is a collection of simulation plugins for Unreal Engine. Tempo makes the p
 
 | | |
 |---|---|
-| **Modern Unreal + ecosystem**                | Runs on UE 5.7 / 5.8 - Lumen, Nanite, PCG, Niagara, MetaHuman, Chaos, and the huge library of real-time content the engine community ships. |
+| **Modern Unreal + ecosystem**                | Runs on UE 5.7 / 5.8 / 5.9 - Lumen, Nanite, PCG, Niagara, MetaHuman, Chaos, and the huge library of real-time content the engine community ships. |
 | **gRPC transport**                | Language-agnostic, schema-first, with HTTP/2 streaming. Clients connect across machines and platforms. |
 | **[Reflected](https://tempo-sim.readthedocs.io/en/latest/clients/reflected-api/) API** | Access and control your full simulation state from the client with an auto-generated, strongly-typed client API for your project (in Python, Rust, and C++). |
 | **High-fidelity sensors**                    | Cameras with multiple lens models (including fisheye), semantic + instance segmentation, 2D bounding boxes, and hardware H.264 streaming; Lidar with per-beam calibration and material-derived reflectivity.|
@@ -26,7 +26,7 @@ Tempo is a collection of simulation plugins for Unreal Engine. Tempo makes the p
 
 ## Compatibility
 - Linux, Mac, Windows
-- Unreal Engine 5.7 and 5.8
+- Unreal Engine 5.7, 5.8 and 5.9
 
 ## Prerequisites
 - Linux:

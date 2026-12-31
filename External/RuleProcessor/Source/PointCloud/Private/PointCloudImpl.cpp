@@ -1771,7 +1771,7 @@ bool UPointCloudImpl::StopLogging()
 		size_t LineNum = Entry.Key.Value;
 		const LogRecord& Record = Entry.Value;
 
-		FString Line = FString::Printf(TEXT(" %-25s (%04d) %05d %.2fs Avg (%.2fs) --> %s\n"), *FPaths::GetCleanFilename(FileName), (int)LineNum, Record.Calls, Record.CumulativeTime, Record.CumulativeTime / (Record.Calls != 0 ? Record.Calls : 1), *Record.Query);
+		FString Line = FString::Printf(TEXT(" %-25s (%04d) %05d %.2fs Avg (%.2fs) --> %s\n"), *FPaths::GetCleanFilename(FileName), (int)LineNum, (int)Record.Calls, Record.CumulativeTime, Record.CumulativeTime / (Record.Calls != 0 ? Record.Calls : 1), *Record.Query);
 		LogFile->Write((const uint8*)TCHAR_TO_ANSI(*Line), Line.Len());
 		TimeTotal += Record.CumulativeTime;
 		TotalCalls += Record.Calls;

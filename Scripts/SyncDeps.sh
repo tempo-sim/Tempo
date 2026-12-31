@@ -59,16 +59,7 @@ TEMP=$(mktemp -d)
 GET_HASH() {
   local ARTIFACT_DIR=$1
 
-  # Get Unreal Python path
-  if [[ "$OSTYPE" = "msys"* || "$OSTYPE" = "cygwin"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Win64/python.exe"
-  elif [[ "$OSTYPE" = "darwin"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Mac/bin/python3"
-  elif [[ "$OSTYPE" = "linux-gnu"* ]]; then
-    PYTHON_PATH="$UNREAL_ENGINE_PATH/Engine/Binaries/ThirdParty/Python3/Linux/bin/python3"
-  fi
-
-  "$PYTHON_PATH" "$TEMPO_ROOT/TempoCore/Content/Python/compute_ttp_hash.py" "$ARTIFACT_DIR"
+  "$TEMPO_ROOT/TempoCore/Scripts/EnginePython.sh" "$UNREAL_ENGINE_PATH/Engine" "$TEMPO_ROOT/TempoCore/Content/Python/compute_ttp_hash.py" "$ARTIFACT_DIR"
 }
 
 SYNC_THIRD_PARTY_DEPS () {

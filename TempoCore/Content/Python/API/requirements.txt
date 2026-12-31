@@ -10,7 +10,9 @@
 
 # API runtime (mirrors pyproject [project].dependencies)
 protobuf==6.33.6
-grpcio==1.62.2
+grpcio==1.62.2; python_version < "3.13"
+# The first release with wheels for Python 3.13, which UE 5.9 ships.
+grpcio==1.66.2; python_version >= "3.13"
 curio-compat==1.6.7
 prompt_toolkit>=3.0
 

@@ -11,9 +11,13 @@
 // this mirror, which reimplements the bodies and drives the renderer via the public
 // ISceneRenderBuilder interface. The one behavioral addition we carry over is the new per-view
 // FSceneViewInitOptions::SkylightScale (sourced from the capture component); see below.
+//
+// 5.9 re-diff: the only change to those functions is a scope around captures that don't capture
+// every frame, for the WebGPU RHI (GRHIKeptWorkScopeHook). Nothing to carry over.
+//
 // Re-diff and update for any newer engine version.
-#if !(ENGINE_MAJOR_VERSION == 5 && (ENGINE_MINOR_VERSION == 7 || ENGINE_MINOR_VERSION == 8))
-#error "TempoMultiViewCapture is pinned to UE 5.7/5.8 engine internals. Re-diff and update for the new engine version."
+#if !(ENGINE_MAJOR_VERSION == 5 && (ENGINE_MINOR_VERSION >= 7 && ENGINE_MINOR_VERSION <= 9))
+#error "TempoMultiViewCapture is pinned to UE 5.7-5.9 engine internals. Re-diff and update for the new engine version."
 #endif
 
 #include "TempoMultiViewCapture.h"
