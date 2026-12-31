@@ -215,7 +215,10 @@ fails under Pyright instead of at runtime. See `TYPED_WORLD_API_PLAN.md`.
   C++'s reserved words) but uses real inheritance. Every C++
   build here is capped by `gen_naming.build_jobs()` -- a bare `cmake --build --parallel` is `make -j`
   under the Makefile generator, which started three hundred compiles at once and ran a 64 GB
-  machine out of memory. On Linux every one is clang with `-stdlib=libc++`
+  machine out of memory. On Windows it counts the memory and commit free at that moment, since a
+  neighbour's build can use up the commit limit, and `gen_naming.cmake_build` retries a failed build
+  once with fewer jobs. Never bake the count into a compiler flag: it changes between runs.
+  On Linux every one is clang with `-stdlib=libc++`
   (`gen_naming.cpp_compiler_args`, and each CMake project adds the flag), because the Linux
   `tempogrpc` is built against Unreal's libc++ and exports a `std::__1` API that a g++/libstdc++
   build cannot link. `Package.sh` ships `Packaged/API/Cpp` self-contained: headers, both

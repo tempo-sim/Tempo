@@ -93,7 +93,8 @@ mkdir -p "$REPORT_DIR"
 # allows. A bare --parallel is `make -j`, which starts every compile at once.
 JOBS="${TEMPO_CPP_BUILD_JOBS:-}"
 if [ -z "$JOBS" ]; then
-  JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  JOBS=$(cd "$TEMPO_ROOT/TempoCore/Content/Python" && python3 -c 'import gen_naming; print(gen_naming.build_jobs())' 2>/dev/null) \
+    || JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 fi
 
 echo "Building Tests/Cpp against $CPP_DIR ..."

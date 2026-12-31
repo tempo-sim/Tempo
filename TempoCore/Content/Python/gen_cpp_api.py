@@ -21,7 +21,7 @@ from pathlib import Path
 import google.protobuf.descriptor as gpd
 import jinja2
 
-from gen_naming import build_jobs, cpp_compiler_args, host_platform_name
+from gen_naming import cmake_build, cpp_compiler_args, host_platform_name
 from gen_common import (
     INFRA_PACKAGE,
     gather_enums,
@@ -834,7 +834,6 @@ class CppApiGenerator:
             "-S", str(self.source_dir),
             "-B", str(self.cmake_build_dir),
             f"-DTEMPO_GRPC_DIR={self.grpc_third_party}",
-            f"-DTEMPO_BUILD_JOBS={build_jobs()}",
             "-DCMAKE_BUILD_TYPE=Release",
         ] + cpp_compiler_args()
         # Prefer Ninja on Windows when available so we get a single-config build
@@ -845,10 +844,8 @@ class CppApiGenerator:
         print(f"[Tempo Prebuild] Configuring C++ wrapper: {' '.join(configure_cmd)}", flush=True)
         subprocess.run(configure_cmd, check=True)
 
-        build_cmd = ["cmake", "--build", str(self.cmake_build_dir),
-                     "--config", "Release", "--parallel", str(build_jobs())]
         print(f"[Tempo Prebuild] Building C++ wrapper", flush=True)
-        subprocess.run(build_cmd, check=True)
+        cmake_build(self.cmake_build_dir)
 
     def copy_artifacts(self, generated_modules):
         """Copy headers, library, README, and decorated protos to Content/Cpp/API/."""
