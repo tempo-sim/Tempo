@@ -1329,46 +1329,29 @@ void UTempoCamera::OnRenderCompleted()
 		return;
 	}
 
-	// Snapshot the shared video state under the lock. VideoEncoder is created on the game thread
-	// (RequestMeasurement) and PendingVideoRequests is mutated there too, so read both here under
-	// the lock — otherwise this render-thread path can observe a half-published encoder pointer, or
-	// call Last() on an array a concurrent Empty() just cleared. The encoder is created once and
-	// never reset, so the raw pointer stays valid after the lock releases; we deliberately don't
-	// hold the lock across Configure()/encode.
+	// VideoEncoder is created on the game thread (RequestMeasurement) and PendingVideoRequests is mutated
+	// there too, so read both under the lock: otherwise this can observe a half-published pointer, or
+	// call Last() on an array a concurrent Empty() just cleared. The encoder is created once and never
+	// reset, so the raw pointer stays valid after the lock releases; we deliberately don't hold the lock
+	// across Configure()/encode.
 	FTempoCameraVideoEncoder* EncoderPtr = nullptr;
-	TempoSensors::VideoRequest LatestRequest;
-	uint64 LatestGeneration = 0;
 	{
 		FScopeLock VideoStateLock(&VideoStateMutex);
-		if (!VideoEncoder.IsValid() || PendingVideoRequests.IsEmpty())
-		{
-			return;
-		}
 		EncoderPtr = VideoEncoder.Get();
-		LatestRequest = PendingVideoRequests.Last().Request;
-		LatestGeneration = PendingVideoRequests.Last().EncoderGeneration;
+		// A capture taken for another stream is encoded too if a request arrives before the next one.
+		if (CapturedVideo.bUnencoded && !CapturedVideo.bRequested)
+		{
+			CapturedVideo.TakeSettings(PendingVideoRequests);
+		}
 	}
-
-	// (Re)configure the encoder. Latest pending request wins — gives a streaming client a way to
-	// change codec params mid-stream (next request will carry the new values). Reconfigure forces
-	// an IDR.
-	FTempoCameraVideoEncoder::FConfig Config;
-	Config.Width = static_cast<uint32>(RT->SizeX);
-	Config.Height = static_cast<uint32>(RT->SizeY);
-	Config.TargetFramerate = static_cast<uint32>(FMath::Max(1.0f, GetRate()));
-	Config.Codec = LatestRequest.codec();
-	Config.BitrateKbps = LatestRequest.bitrate_kbps();
-	Config.KeyframeInterval = LatestRequest.keyframe_interval();
-	Config.H264Profile = LatestRequest.profile();
-	if (!EncoderPtr->Configure(Config, LatestGeneration))
+	if (!EncoderPtr)
 	{
 		return;
 	}
 
-	// Encode each captured frame once: OnRenderCompleted fires every render frame but captures happen
-	// at RateHz, so re-encoding the same CapturedVideoSequenceId would emit duplicates and drive the
-	// RateHz-sized bitrate/GOP too fast. After Configure, so a failed reconfigure isn't counted.
-	if (CapturedVideoSequenceId == LastEncodedVideoSequenceId)
+	// Encode each capture once: this runs every render frame, but captures happen at RateHz, and encoding
+	// one again would emit duplicates and drive the RateHz-sized bitrate/GOP too fast.
+	if (!CapturedVideo.bUnencoded || !CapturedVideo.bRequested)
 	{
 		ENQUEUE_RENDER_COMMAND(TempoCameraSendCompletedVideoCaptures)(
 			[EncoderPtr](FRHICommandListImmediate&)
@@ -1377,19 +1360,29 @@ void UTempoCamera::OnRenderCompleted()
 			});
 		return;
 	}
-	LastEncodedVideoSequenceId = CapturedVideoSequenceId;
 
-	// Stamp packets with the captured frame's id. CapturedVideoSequenceId is the id of the frame
-	// currently in SharedFinalTextureTarget, published by RenderCapture on the render thread behind the
-	// RT draws — read here render-thread-locally instead of the game-thread SequenceId, which races and
-	// under pipelining can name a capture not yet rendered. Clamp covers the pre-first-capture
-	// INDEX_NONE.
-	const int32 EncodedSequenceId = FMath::Max(0, CapturedVideoSequenceId);
-	const double CaptureTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	// (Re)configure the encoder. The capture's latest request wins — gives a streaming client a way to
+	// change codec params mid-stream (next request will carry the new values). Reconfigure forces
+	// an IDR.
+	FTempoCameraVideoEncoder::FConfig Config;
+	Config.Width = static_cast<uint32>(RT->SizeX);
+	Config.Height = static_cast<uint32>(RT->SizeY);
+	Config.TargetFramerate = static_cast<uint32>(FMath::Max(1.0f, GetRate()));
+	Config.Codec = CapturedVideo.Request.codec();
+	Config.BitrateKbps = CapturedVideo.Request.bitrate_kbps();
+	Config.KeyframeInterval = CapturedVideo.Request.keyframe_interval();
+	Config.H264Profile = CapturedVideo.Request.profile();
+	if (!EncoderPtr->Configure(Config, CapturedVideo.EncoderGeneration))
+	{
+		// Left for a request still waiting, whose settings or attempt may be another.
+		CapturedVideo.bRequested = false;
+		return;
+	}
+	CapturedVideo.bUnencoded = false;
 
 	UTextureRenderTarget2D* RTCapture = RT;
 	ENQUEUE_RENDER_COMMAND(TempoCameraEncodeVideo)(
-		[EncoderPtr, RTCapture, CaptureTime, EncodedSequenceId](FRHICommandListImmediate&)
+		[EncoderPtr, RTCapture, CaptureTime = CapturedVideo.CaptureTime, EncodedSequenceId = CapturedVideo.SequenceId](FRHICommandListImmediate&)
 		{
 			EncoderPtr->EncodeRenderTarget_RenderThread(RTCapture, CaptureTime, EncodedSequenceId);
 		});
@@ -2520,18 +2513,25 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 		FTextureRead::EnqueueStagingCopy(NewRead, SharedRTResource);
 	});
 
-	// Publish the captured frame's id to the render thread for the video encoder. Queued behind the
-	// RT draws above, so by the time it runs SharedFinalTextureTarget holds this capture and
-	// OnRenderCompleted (also on the render thread) reads CapturedVideoSequenceId coherently — instead
-	// of the game-thread SequenceId, which races and could name a capture not yet rendered.
-	// A capture without color has nothing to encode, and has overwritten the one before it.
-	const int32 CapturedVideoSequenceIdThisFrame = SequenceId - 1;
-	Sink.Command([this, CapturedVideoSequenceIdThisFrame, bColorRendered = P.bColorNeeded]()
+	// Hand the capture to the video encoder, with the request waiting for it (see FVideoCapture). Queued
+	// behind the RT draws above, so by the time it runs SharedFinalTextureTarget holds this capture, and
+	// OnRenderCompleted, also on the render thread, encodes that one.
+	// A capture without color has nothing to encode.
+	FVideoCapture VideoCapture;
+	if (P.bColorNeeded)
 	{
-		ENQUEUE_RENDER_COMMAND(TempoCameraPublishVideoSequenceId)(
-			[this, CapturedVideoSequenceIdThisFrame, bColorRendered](FRHICommandListImmediate&)
+		VideoCapture.bUnencoded = true;
+		VideoCapture.SequenceId = SequenceId - 1;
+		VideoCapture.CaptureTime = NewRead->CaptureTime;
+		FScopeLock VideoStateLock(&VideoStateMutex);
+		VideoCapture.TakeSettings(PendingVideoRequests);
+	}
+	Sink.Command([this, VideoCapture = MoveTemp(VideoCapture)]()
+	{
+		ENQUEUE_RENDER_COMMAND(TempoCameraPublishVideoCapture)(
+			[this, VideoCapture](FRHICommandListImmediate&)
 			{
-				CapturedVideoSequenceId = bColorRendered ? CapturedVideoSequenceIdThisFrame : LastEncodedVideoSequenceId;
+				CapturedVideo = VideoCapture;
 			});
 	});
 

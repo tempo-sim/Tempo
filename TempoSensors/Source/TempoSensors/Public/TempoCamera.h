@@ -730,15 +730,35 @@ protected:
 	// camera doesn't know its resolution until SharedFinalTextureTarget is allocated.
 	bool bVideoEncoderConfigured = false;
 
-	// SequenceId of the capture currently resident in SharedFinalTextureTarget. Published by
-	// RenderCapture via a render command queued behind the RT draws, so OnRenderCompleted can read it
-	// render-thread-locally instead of the game-thread SequenceId (a cross-thread read that, under
-	// game/render pipelining, can name a capture not yet rendered into the RT). Touched only on the
+	// The capture in SharedFinalTextureTarget, for the video encoder. The request waiting as it
+	// is taken is recorded with it: that request can be answered with an earlier capture's packet before
+	// the render thread gets to this one, and checking for a request only then skipped the capture, so
+	// the stream lost a frame if the next one was taken before it asked again.
+	// Published by RenderCapture via a render command queued behind the RT draws, and touched only on the
 	// render thread.
-	int32 CapturedVideoSequenceId = INDEX_NONE;
+	struct FVideoCapture
+	{
+		// Whether it has color and has not been encoded.
+		bool bUnencoded = false;
+		// Whether a request asked for it. Request and EncoderGeneration are that request's.
+		bool bRequested = false;
+		int32 SequenceId = 0;
+		double CaptureTime = 0.0;
+		TempoSensors::VideoRequest Request;
+		uint64 EncoderGeneration = 0;
 
-	// Last CapturedVideoSequenceId encoded for video; drives the per-capture dedup in OnRenderCompleted.
-	int32 LastEncodedVideoSequenceId = INDEX_NONE;
+		// Records the latest of Requests, if there is one, as asking for this capture.
+		void TakeSettings(const TArray<FVideoRequest>& Requests)
+		{
+			if (!Requests.IsEmpty())
+			{
+				bRequested = true;
+				Request = Requests.Last().Request;
+				EncoderGeneration = Requests.Last().EncoderGeneration;
+			}
+		}
+	};
+	FVideoCapture CapturedVideo;
 
 	// Tile slots (fixed size: TL, TR, BL, BR). Stable storage — indices are never invalidated
 	// and held addresses remain valid across reconfigures. Transient: runtime-only state.
