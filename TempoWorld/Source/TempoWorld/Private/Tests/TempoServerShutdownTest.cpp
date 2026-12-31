@@ -31,11 +31,11 @@ namespace
 		Settings->PostEditChangeProperty(Event);
 	}
 
-	std::shared_ptr<grpc::Channel> ConnectToServer(int32 Port)
+	std::shared_ptr<grpc::Channel> ConnectToServer(int32 Port, int32 TimeoutSeconds = 10)
 	{
 		const std::shared_ptr<grpc::Channel> Channel = grpc::CreateChannel(
 			TCHAR_TO_UTF8(*FString::Printf(TEXT("127.0.0.1:%d"), Port)), grpc::InsecureChannelCredentials());
-		return Channel->WaitForConnected(std::chrono::system_clock::now() + std::chrono::seconds(10)) ? Channel : nullptr;
+		return Channel->WaitForConnected(std::chrono::system_clock::now() + std::chrono::seconds(TimeoutSeconds)) ? Channel : nullptr;
 	}
 }
 
@@ -84,9 +84,26 @@ bool FTempoServerShutdownTest::RunTest(const FString& Parameters)
 		AddError(FString::Printf(TEXT("Could not connect to the server on port %d"), TestPort));
 	}
 
-	// Not a failure of this test: another sim on this machine may hold the original port, as it may have when the
-	// editor started.
+	// Expected below, and possibly from the last restart: another sim on this machine may hold the original port, as
+	// it may have when the editor started.
 	AddExpectedErrorPlain(TEXT("Could not start Tempo gRPC server"), EAutomationExpectedErrorFlags::Contains, -1);
+
+	// A start that fails because its port is taken must leave the server able to start on another.
+	{
+		int32 TakenPort = 0;
+		grpc::ServerBuilder Builder;
+		Builder.AddListeningPort("0.0.0.0:0", grpc::InsecureServerCredentials(), &TakenPort);
+		Builder.AddChannelArgument(GRPC_ARG_ALLOW_REUSEPORT, 0);
+		const std::unique_ptr<grpc::Server> PortHolder = Builder.BuildAndStart();
+		if (TestTrue(TEXT("Another server holds a port"), PortHolder && TakenPort > 0))
+		{
+			RestartServerOnPort(TakenPort);
+			TestTrue(TEXT("The server did not start on the old port"), ConnectToServer(TestPort, 1) == nullptr);
+			RestartServerOnPort(TestPort);
+			TestTrue(TEXT("The server starts after a failed start"), ConnectToServer(TestPort) != nullptr);
+		}
+	}
+
 	RestartServerOnPort(OriginalPort);
 	return true;
 }

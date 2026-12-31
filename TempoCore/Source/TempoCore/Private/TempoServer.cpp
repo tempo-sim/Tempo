@@ -429,6 +429,10 @@ void FTempoServer::Reinitialize()
 		}
 	}
 	Deinitialize();
+	// After a failed start there is nothing to deinitialize, but the services belong to the server that never
+	// started, and gRPC aborts if they are registered with another. Drop them, so Initialize registers new ones.
+	RequestManagers.Empty();
+	Services.Empty();
 	Initialize();
 	for (const auto& PreviouslyActiveService : PreviouslyActiveServices)
 	{
