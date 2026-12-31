@@ -701,7 +701,7 @@ protected:
 	// Wakes a game thread waiting on CompletionQueue when the stream thread hands it an event: set to go off at
 	// once, with StreamWakeTag as its tag. bStreamWakePending is set while it is set or its event is still in
 	// the queue, and only the game thread clears it, once it has taken that event, so the alarm is never set
-	// twice at once. The stream thread ends before CompletionQueue shuts down, so it never sets it after.
+	// twice at once. Deinitialize leaves it set before it shuts CompletionQueue down, so it is never set after.
 	TUniquePtr<grpc::Alarm> StreamWakeAlarm;
 	std::atomic<bool> bStreamWakePending{false};
 	int32 StreamWakeTag = INDEX_NONE;

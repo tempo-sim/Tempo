@@ -453,6 +453,7 @@ sim (not the editor). They cover the client-facing API contract and behavior ove
   [group]`.
 - **Sim lifecycle:** Python's session-scoped `sim_server` fixture (and `TestRustAPI.sh` for Rust)
   launches the packaged binary headless, polls until the gRPC server answers, and tears it down.
+  Python's fails the session if a sim that accepted `quit()` has not exited within a minute.
   A sim killed by a signal within 30 s of launch, before it answers, is relaunched once, with a
   `Sim relaunched` warning and the crashed attempt's log kept as `sim-crashed-at-startup.log`: UE
   5.8's packaged Mac build intermittently fails an LLM check (`FLLMThreadState::PopTag`) at
