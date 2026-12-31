@@ -226,6 +226,9 @@ LogTempoCore: Warning: Could not size a 24.9 MB shared-memory segment (is /dev/s
 A client that falls three messages behind gets further ones over gRPC until it catches up. The sim
 never waits for it.
 
+The memory is freed when the stream ends. A sim that is killed just as a stream starts can leave a buffer
+behind on Linux and macOS. The next sim you run removes it when it first uses shared memory.
+
 ### Containers { #shared-memory-containers }
 
 On Linux, a container has its own `/dev/shm` and its own network, and shared memory needs both to be

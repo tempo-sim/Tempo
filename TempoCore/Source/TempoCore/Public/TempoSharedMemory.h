@@ -73,8 +73,9 @@ namespace grpc
 // may still be on their way. If the client can't map the new segment, or the server can't make it, messages
 // that need one that large go inline for the rest of the stream.
 //
-// The server unlinks a segment's name as soon as the client has attached, so nothing is left behind if
-// either process dies after that.
+// The server unlinks a segment's name with the first message after the client has attached, so nothing is left
+// behind if either process dies after that. If the sim is killed before it, the next sim this user runs unlinks
+// the name (FTempoSharedMemoryNames) when it makes its first segment.
 class TEMPOCORE_API FTempoSharedMemoryStream
 {
 public:
@@ -102,6 +103,10 @@ public:
 
 	// The segment Announce names: the one the first Encode made, until the client has attached.
 	bool GetFirstSegment(std::string& Name, uint64& Size) const;
+
+	// Unlinks the segments that this user's killed sims left behind, and returns how many there were. The first
+	// segment a process makes does this too. Always 0 on Windows, where none can be left.
+	static int32 RemoveLeftoverSegments();
 
 	// Releases every segment. Encode returns false from here on.
 	void Close();

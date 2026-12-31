@@ -1,6 +1,7 @@
 // Copyright Tempo Simulation, LLC. All Rights Reserved
 
 #include "TempoServer.h"
+#include "TempoServerEndpoint.h"
 #include "TempoSharedMemory.h"
 
 #include "TempoSensors/Lidar.pb.h"
@@ -20,6 +21,7 @@
 #include "Windows/HideWindowsPlatformTypes.h"
 #else
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -383,5 +385,62 @@ bool FTempoSharedMemoryResizeRefusedTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a scan that fits the first segment still uses it"), Stream->Encode(SmallScan, Envelope));
 	return true;
 }
+
+#if !PLATFORM_WINDOWS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoSharedMemoryLeftoversTest, "Tempo.Sensors.SharedMemory.KilledSimsSegmentsAreRemoved", TempoSharedMemoryTestFlags)
+bool FTempoSharedMemoryLeftoversTest::RunTest(const FString& Parameters)
+{
+	// This process's own segment, not yet attached to. Making it also makes the directory the files below go in.
+	const TUniquePtr<FTempoSharedMemoryStream> Stream = FTempoSharedMemoryStream::Create(TempoSensors::LidarScanSegment::descriptor());
+	TempoSensors::LidarScanSegment Envelope;
+	Stream->Encode(MakeScan(64 * 1024, 1), Envelope);
+	std::string OwnName;
+	uint64 OwnSize = 0;
+	Stream->GetFirstSegment(OwnName, OwnSize);
+
+	// What a sim leaves: a file of the names it had not unlinked, 32 bytes each, locked for as long as it runs.
+	const std::string Directory(TCHAR_TO_UTF8(*TempoServerEndpoint::GetDefaultSocketDirectory()));
+	const std::string Id = std::to_string(getpid());
+	const auto MakeSim = [&](const std::string& File, std::initializer_list<std::string> Names) -> int
+	{
+		const int Fd = open(File.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
+		flock(Fd, LOCK_EX | LOCK_NB);
+		for (const std::string& Name : Names)
+		{
+			close(shm_open(Name.c_str(), O_CREAT | O_RDWR, S_IRUSR | S_IWUSR));
+			char Record[32] = {};
+			FMemory::Memcpy(Record, Name.data(), Name.size());
+			TestEqual(TEXT("a name is recorded"), static_cast<int32>(write(Fd, Record, sizeof(Record))), 32);
+		}
+		return Fd;
+	};
+	const auto Exists = [](const std::string& Name) { return SegmentNameExists(FString(UTF8_TO_TCHAR(Name.c_str()))); };
+
+	const std::string LiveName = "/tempo.live." + Id, DeadName = "/tempo.dead." + Id, OtherName = "/other." + Id;
+	const std::string LiveFile = Directory + "/shm-live-" + Id, DeadFile = Directory + "/shm-dead-" + Id;
+	const int LiveFd = MakeSim(LiveFile, {LiveName});
+	const int DeadFd = MakeSim(DeadFile, {DeadName, OtherName});
+	ON_SCOPE_EXIT
+	{
+		close(LiveFd);
+		unlink(LiveFile.c_str());
+		unlink(DeadFile.c_str());
+		shm_unlink(LiveName.c_str());
+		shm_unlink(DeadName.c_str());
+		shm_unlink(OtherName.c_str());
+	};
+	FTempoSharedMemoryStream::RemoveLeftoverSegments();
+	TestTrue(TEXT("a segment is kept while its sim runs"), Exists(DeadName));
+
+	close(DeadFd); // As the system does when it dies.
+	FTempoSharedMemoryStream::RemoveLeftoverSegments();
+	TestFalse(TEXT("a dead sim's segment is removed"), Exists(DeadName));
+	TestTrue(TEXT("and its file"), access(DeadFile.c_str(), F_OK) != 0);
+	TestTrue(TEXT("but nothing that isn't Tempo's"), Exists(OtherName));
+	TestTrue(TEXT("a running sim's segment is kept"), Exists(LiveName));
+	TestTrue(TEXT("and this one's"), Exists(OwnName));
+	return true;
+}
+#endif
 
 #endif

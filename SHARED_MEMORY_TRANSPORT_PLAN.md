@@ -84,8 +84,14 @@ These differ from the first draft of this plan:
   inline, without another attempt or warning. Messages that fit the current segment still use it, and a
   new stream tries afresh.
 - **Names are unlinked once the client attaches.** The client sets the header's `attached` word after
-  mapping a segment, and the server unlinks the name on its next message. Nothing is left in
-  `/dev/shm` after that, even if either process crashes. So no PID-based cleanup sweep is needed.
+  mapping a segment, and the server unlinks the name on its next message. Nothing is left
+  after that, even if either process crashes.
+- **A sim killed before that leaves a segment, which the next sim removes** (Linux and macOS; on Windows a
+  segment goes with the last process that has it open). Each sim records the names it has not unlinked in a
+  file that it keeps locked, in the per-user directory the sockets use, and the first segment a sim makes
+  removes those in files it can lock (`FTempoSharedMemoryNames`). macOS can't list shared-memory names, so
+  there has to be a record. A lock, because process ids are reused and differ between containers that share
+  `/dev/shm`. A container with its own `/tmp` keeps its own records.
 - **Field kinds come from `FieldDescriptor::CopyTo`.** The inline `FieldDescriptor::type()` and
   `cpp_type()` go through an absl `call_once` whose spinlock `tempogrpc` does not export, so using
   them fails to link.
@@ -306,7 +312,7 @@ through their RMW without Tempo's involvement.
 ## Tests
 
 Built: `Tempo.Sensors.SharedMemory.*` (handshake, round trip, ring full goes inline, resize and
-unlinking, a resize the server can't make or the client can't map); unit tests of the Rust reader (run by
+unlinking, a resize the server can't make or the client can't map, a killed sim's segments); unit tests of the Rust reader (run by
 the Rust `contract` group); the `shared_memory` groups of `Tests/Rust` and `Tests/Cpp`, which compare a
 camera's captures over shared memory and through a raw stub against a rendering sim;
 `Tests/Python/test_rpc_codegen.py` (which fields the generators list);

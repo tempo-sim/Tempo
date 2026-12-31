@@ -4,6 +4,7 @@
 
 #include "TempoCore.h"
 #include "TempoServer.h"
+#include "TempoSharedMemoryNames.h"
 #include "TempoWriteStats.h"
 
 #include "HAL/IConsoleManager.h"
@@ -223,6 +224,7 @@ struct FTempoSharedMemoryStream::FSegment
 		bUnlinked = true;
 #if TEMPO_POSIX_SHARED_MEMORY
 		shm_unlink(Name);
+		FTempoSharedMemoryNames::Remove(Name);
 #elif PLATFORM_WINDOWS
 		// The name goes once the client, which closes its handle as soon as it has mapped the view, has too.
 		if (Mapping)
@@ -294,10 +296,17 @@ private:
 		for (int32 Attempt = 0; Attempt < 8 && Fd < 0; ++Attempt)
 		{
 			NameSegment(Counter, "/tempo.");
+			FTempoSharedMemoryNames::Add(Name);
 			Fd = shm_open(Name, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
-			if (Fd < 0 && errno != EEXIST)
+			if (Fd < 0)
 			{
-				break;
+				const int Error = errno;
+				FTempoSharedMemoryNames::Remove(Name);
+				errno = Error;
+				if (Error != EEXIST)
+				{
+					break;
+				}
 			}
 		}
 		if (Fd < 0)
@@ -362,6 +371,11 @@ private:
 #endif
 	}
 };
+
+int32 FTempoSharedMemoryStream::RemoveLeftoverSegments()
+{
+	return FTempoSharedMemoryNames::RemoveLeftovers();
+}
 
 bool FTempoSharedMemoryStream::IsRequested(const grpc::ServerContext& Context)
 {
