@@ -743,11 +743,6 @@ void FTempoCameraVideoEncoder::SendCompletedCaptures_RenderThread()
 	}
 }
 
-bool FTempoCameraVideoEncoder::DequeuePacket(FTempoEncodedVideoPacket& OutPacket)
-{
-	return Impl.IsValid() && Impl->PacketQueue.Dequeue(OutPacket);
-}
-
 void FTempoCameraVideoEncoder::DrainPackets(TArray<FTempoEncodedVideoPacket>& OutPackets)
 {
 	if (!Impl.IsValid())

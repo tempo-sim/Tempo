@@ -1073,12 +1073,13 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 		}
 	}
 
-	// Take the oldest encoded video packet and broadcast it to every currently-pending VideoRequest.
-	// The gRPC layer re-queues a fresh request per stream client after each response, so emptying the
-	// pending list after the broadcast is correct. The encoder concatenates an entire access unit into
-	// one packet, so each packet is one capture. Two can complete within one game tick (a capture can
-	// be sent on a render frame of its own, once its copy completes), so the rest stay queued for the
-	// next requests: a decoder needs every frame, and one dropped breaks the frames after it.
+	// Broadcast the encoded video packets, oldest first, to every currently-pending VideoRequest.
+	// The gRPC layer re-queues a fresh request per stream client once its responses are written, so
+	// emptying the pending list is correct. The encoder concatenates an entire access unit into one
+	// packet, so each packet is one capture. More than one can be waiting (a capture can be sent on a
+	// render frame of its own, once its copy completes, and none are taken while no request is pending).
+	// They all go now: a decoder needs every frame, and sending one per tick would never catch up while
+	// there is a capture every tick, leaving the stream that much later for good.
 	// Runs on the game thread, as does RequestMeasurement (the only writer of these), so the reads
 	// of VideoEncoder and PendingVideoRequests here need no lock — only the render thread's
 	// OnRenderCompleted does (it takes VideoStateMutex to snapshot them).
@@ -1132,35 +1133,41 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 
 	if (VideoEncoder.IsValid() && !PendingVideoRequests.IsEmpty())
 	{
-		FTempoEncodedVideoPacket Packet;
-		if (VideoEncoder->DequeuePacket(Packet))
+		TArray<FTempoEncodedVideoPacket> Packets;
+		VideoEncoder->DrainPackets(Packets);
+		if (!Packets.IsEmpty())
 		{
-			TempoSensors::VideoFrame Frame;
-			Frame.set_width(Packet.Width);
-			Frame.set_height(Packet.Height);
-			Frame.set_codec(TempoSensors::VideoCodec::H264);
-			Frame.set_key_frame(Packet.bIsKeyframe);
-			if (!Packet.Data.IsEmpty())
-			{
-				Frame.mutable_data()->assign(reinterpret_cast<const char*>(Packet.Data.GetData()), Packet.Data.Num());
-			}
-			const double TransmissionTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-			TempoSensors::MeasurementHeader* Header = Frame.mutable_header();
-			Header->set_sequence_id(Packet.SequenceId);
-			Header->set_capture_time_s(Packet.CaptureTime);
-			Header->set_transmission_time_s(TransmissionTime);
-			Header->set_sensor(TCHAR_TO_UTF8(*GetSensorName()));
-
-			for (const FVideoRequest& Req : PendingVideoRequests)
-			{
-				Req.ResponseContinuation.ExecuteIfBound(Frame, grpc::Status_OK);
-			}
-			// Empty() under the lock: OnRenderCompleted reads PendingVideoRequests.Last() on the
-			// render thread and must not observe a mid-Empty array. (The broadcast loop above is
-			// safe unlocked — the render thread only ever reads this array, never writes it.)
+			// Taken under the lock, which the render thread reads the requests under, and before answering,
+			// so a request made while answering waits for the next packets.
+			TArray<FVideoRequest> Requests;
 			{
 				FScopeLock VideoStateLock(&VideoStateMutex);
-				PendingVideoRequests.Empty();
+				Requests = MoveTemp(PendingVideoRequests);
+				PendingVideoRequests.Reset();
+			}
+
+			const double TransmissionTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+			for (const FTempoEncodedVideoPacket& Packet : Packets)
+			{
+				TempoSensors::VideoFrame Frame;
+				Frame.set_width(Packet.Width);
+				Frame.set_height(Packet.Height);
+				Frame.set_codec(TempoSensors::VideoCodec::H264);
+				Frame.set_key_frame(Packet.bIsKeyframe);
+				if (!Packet.Data.IsEmpty())
+				{
+					Frame.mutable_data()->assign(reinterpret_cast<const char*>(Packet.Data.GetData()), Packet.Data.Num());
+				}
+				TempoSensors::MeasurementHeader* Header = Frame.mutable_header();
+				Header->set_sequence_id(Packet.SequenceId);
+				Header->set_capture_time_s(Packet.CaptureTime);
+				Header->set_transmission_time_s(TransmissionTime);
+				Header->set_sensor(TCHAR_TO_UTF8(*GetSensorName()));
+
+				for (const FVideoRequest& Req : Requests)
+				{
+					Req.ResponseContinuation.ExecuteIfBound(Frame, grpc::Status_OK);
+				}
 			}
 		}
 	}
