@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 
-from gen_naming import build_jobs, cpp_compiler_args, host_platform_name
+from gen_naming import cmake_build, cpp_compiler_args, host_platform_name
 
 ARCHIVE_STEM = "tempo_reflected"
 
@@ -32,8 +32,7 @@ ARCHIVE_STEM = "tempo_reflected"
 def build(generated, api_dir, grpc_dir):
     build_dir = generated.rstrip("/\\") + "-build"
     configure = ["cmake", "-S", generated, "-B", build_dir, "-DCMAKE_BUILD_TYPE=Release",
-                 "-DTEMPO_API_DIR=" + api_dir, "-DTEMPO_GRPC_DIR=" + grpc_dir,
-                 "-DTEMPO_BUILD_JOBS=" + str(build_jobs())] + cpp_compiler_args()
+                 "-DTEMPO_API_DIR=" + api_dir, "-DTEMPO_GRPC_DIR=" + grpc_dir] + cpp_compiler_args()
     if platform.system() == "Windows" and shutil.which("ninja"):
         configure += ["-G", "Ninja"]
     if subprocess.run(configure).returncode != 0:
@@ -42,8 +41,7 @@ def build(generated, api_dir, grpc_dir):
         print("Configuring the kept build directory failed; configuring a fresh one", file=sys.stderr)
         shutil.rmtree(build_dir)
         subprocess.run(configure, check=True)
-    subprocess.run(["cmake", "--build", build_dir, "--config", "Release", "--parallel", str(build_jobs())],
-                   check=True)
+    cmake_build(build_dir)
 
     archives = [os.path.join(root, name) for root, _, names in os.walk(os.path.join(build_dir, "lib"))
                 for name in names if name.endswith((".a", ".lib"))]

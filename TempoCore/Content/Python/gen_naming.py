@@ -10,6 +10,8 @@
 import os
 import platform
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -142,21 +144,59 @@ def build_jobs(gigabytes_per_job=2):
     which starts every compile at once. The reflected API is three hundred translation units, each
     parsing protobuf and gRPC, and starting them all exhausted a 64 GB machine. TEMPO_CPP_BUILD_JOBS
     overrides the estimate.
+
+    On Windows it is the memory free now that counts, so the answer changes from one call to the next:
+    don't put it in anything a build directory keeps, such as a compiler flag (see cmake_build).
     """
     override = os.environ.get("TEMPO_CPP_BUILD_JOBS", "")
     if override.isdigit() and int(override) > 0:
         return int(override)
     jobs = os.cpu_count() or 1
-    memory = _physical_memory()
-    if memory:
+    memory = _usable_memory()
+    if memory is not None:
         jobs = min(jobs, max(1, memory // (gigabytes_per_job * 1024 ** 3)))
     return int(jobs)
 
 
-def _physical_memory():
-    """The machine's physical memory in bytes, or None when it can't be read."""
+def cmake_build(build_dir):
+    """Build a configured CMake directory (Release) with build_jobs() compilers.
+
+    On Windows a failed build is tried once more with at most half as many. build_jobs() sees only the
+    memory free when it is asked, and another build on the machine can take that a moment later, which
+    fails every compile at once (C3859, "the paging file is too small"). What did compile is kept, and a
+    real compile error just fails again.
+    """
+    jobs = build_jobs()
+    result = subprocess.run(_cmake_build_command(build_dir, jobs))
+    if result.returncode != 0 and platform.system() == "Windows" and jobs > 1:
+        jobs = max(1, min(jobs // 2, build_jobs()))
+        print(f"The C++ build failed; trying once more with {jobs} job(s), in case it ran out of memory",
+              file=sys.stderr, flush=True)
+        result = subprocess.run(_cmake_build_command(build_dir, jobs))
+    result.check_returncode()
+
+
+def _cmake_build_command(build_dir, jobs):
+    command = ["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", str(jobs)]
+    # Under the Visual Studio generator --parallel only runs projects side by side; how many files of one
+    # project compile at once is cl's /MP, which takes its count from this property. Passed here and not
+    # as /MP<n> in the CMake projects, where a different count would be a different command line for every
+    # file, and a retry would have to configure again.
+    with open(os.path.join(str(build_dir), "CMakeCache.txt"), encoding="utf-8", errors="replace") as cache:
+        if re.search(r"^CMAKE_GENERATOR:INTERNAL=Visual Studio", cache.read(), re.MULTILINE):
+            command += ["--", f"/p:CL_MPCount={jobs}"]
+    return command
+
+
+def _usable_memory():
+    """The memory in bytes a build may plan on, or None when it can't be read.
+
+    On Windows, what is free now: the less of available physical memory and available commit. Windows
+    refuses an allocation past its commit limit (physical memory plus the paging file) rather than
+    overcommitting, so a build beside another one fails outright where elsewhere it would slow down.
+    Elsewhere, the machine's physical memory.
+    """
     if platform.system() == "Windows":
-        # No sysconf there. It matters: with /MP, MSVC really does run build_jobs() compilers.
         import ctypes
 
         class MemoryStatusEx(ctypes.Structure):
@@ -169,7 +209,8 @@ def _physical_memory():
         status = MemoryStatusEx()
         status.dwLength = ctypes.sizeof(MemoryStatusEx)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return status.ullTotalPhys
+            # Despite its name, ullAvailPageFile is the commit still available, not paging file space.
+            return min(status.ullAvailPhys, status.ullAvailPageFile)
         return None
     try:
         return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
