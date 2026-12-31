@@ -63,6 +63,11 @@ public:
 
 	void ForEachActiveSensor(const TFunction<void(class ITempoSensorInterface*)>& Callback) const;
 
+	// What cameras must share to render in one view family: the actor at the top of the attachments
+	// their owner hangs from, or the owner itself when it is attached to nothing. So the cameras of one
+	// actor group, and so do cameras that are each an actor of their own attached to one vehicle.
+	static const AActor* GetGroupRoot(const AActor* Owner);
+
 	void GetAvailableSensors(const TempoCore::Empty& Request, const TResponseDelegate<TempoSensors::AvailableSensorsResponse>& ResponseContinuation) const;
 
 	void StreamColorImages(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation) const;
@@ -125,7 +130,7 @@ protected:
 	template <typename RequestType, typename ResponseType>
 	void RequestImages(const RequestType& Request, const TResponseDelegate<ResponseType>& ResponseContinuation) const;
 
-	// Renders the fast-path cameras of an actor that sit within MaxSeparation of each other
+	// Renders the fast-path cameras with one group root that sit within MaxSeparation of each other
 	// (UTempoSensorsSettings::MaxGroupedCameraSeparation) as the views of shared view families of up
 	// to MaxViews views (UTempoSensorsSettings::MaxCamerasPerViewFamily), each view copied back to
 	// its camera's target, and its multi-tile cameras that sit as close together as families of up to
@@ -157,7 +162,8 @@ protected:
 
 	struct FCameraGroup
 	{
-		TWeakObjectPtr<AActor> Owner;
+		// Its cameras' GetGroupRoot.
+		TWeakObjectPtr<const AActor> Root;
 		TWeakObjectPtr<UTempoCamera> First;
 		TWeakObjectPtr<UTempoCamera> LumenOwner;
 		// One bit per slot a camera holds.

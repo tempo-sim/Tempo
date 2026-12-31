@@ -244,9 +244,9 @@ private:
 	UPROPERTY(EditAnywhere, Config, Category="Advanced")
 	bool bPipelinedRendering = false;
 
-	// Render the single-view cameras of one actor that sit close together (within
-	// MaxGroupedCameraSeparation) as the views of
-	// one view family of up to this many cameras, so the scene and family setup (scene update, ray
+	// Render the single-view cameras of one actor, or of actors attached to one (cameras that are each
+	// an actor of their own on one vehicle), that sit close together (within
+	// MaxGroupedCameraSeparation) as the views of one view family of up to this many cameras, so the scene and family setup (scene update, ray
 	// tracing scene, shadow maps, Lumen scene) are done once per family instead of once per camera.
 	// 0 (default): every camera renders its own family. A family's views other than the first can
 	// differ slightly from the same camera rendered alone: several engine shaders seed per-pixel noise
@@ -257,8 +257,8 @@ private:
 	int32 MaxCamerasPerViewFamily = 0;
 
 	// Render the multi-tile cameras (those whose lens is rendered as several perspective tiles) of one
-	// actor that sit close together (within MaxGroupedCameraSeparation) as one view family holding all
-	// their tiles, up to this many cameras per family. Each camera's tiles render into its block of a
+	// actor, or of actors attached to one, that sit close together (within MaxGroupedCameraSeparation)
+	// as one view family holding all their tiles, up to this many cameras per family. Each camera's tiles render into its block of a
 	// shared atlas, which is copied back to the camera's own tile atlas; its stitch, exposure and the
 	// rest of its capture are unchanged. 0 (default): every camera renders its own family. The family's
 	// Lumen scene is its first camera's (the one nearest to the others), so the other cameras can
@@ -269,14 +269,14 @@ private:
 	// for all of its views together, where cameras rendering one after another reuse one camera's
 	// worth, and the family's atlas holds every camera's tiles a second time. So the peak grows with
 	// the number of cameras in the largest family, as the per-family work saved does. With more
-	// cameras than this on an actor they form several families (four cameras at 2: two families of
+	// cameras than this on a vehicle they form several families (four cameras at 2: two families of
 	// two), which keeps part of the saving at a lower peak. MaxCamerasPerViewFamily trades the same
 	// way, for less: its cameras are one view each, at their output resolution.
 	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=(ClampMin=0, ClampMax=16, UIMin=0, UIMax=16))
 	int32 MaxTiledCamerasPerViewFamily = 0;
 
 	// Cameras farther apart than this, in centimeters, are not rendered in one view family
-	// (MaxCamerasPerViewFamily, MaxTiledCamerasPerViewFamily), even on one actor. A family shares one Lumen scene, positioned and
+	// (MaxCamerasPerViewFamily, MaxTiledCamerasPerViewFamily), even on one vehicle. A family shares one Lumen scene, positioned and
 	// updated for its first view (one view origin for families of more than two views), and other
 	// per-family state placed from the first view; that is only equivalent to each camera rendering
 	// alone when the cameras sit close together, as on one vehicle or rig.

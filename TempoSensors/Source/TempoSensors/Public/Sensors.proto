@@ -40,24 +40,26 @@ message SetPipelinedRenderingEnabledRequest {
 }
 
 message SetMaxCamerasPerViewFamilyRequest {
-  // The most cameras to render as the views of one view family. Cameras of one actor that render a
-  // single view and sit within the maximum grouped camera separation of each other share a family,
-  // so the scene and family setup are done once per family instead of once per camera. 0 or 1:
-  // every camera renders its own family. At most 16.
+  // The most cameras to render as the views of one view family. Cameras that render a
+  // single view, belong to one actor or to actors attached to one, and sit within the maximum
+  // grouped camera separation of each other share a family, so the scene and family setup are done
+  // once per family instead of once per camera. 0 or 1: every camera renders its own family. At
+  // most 16.
   int32 max_cameras = 1;
 }
 
 message SetMaxTiledCamerasPerViewFamilyRequest {
   // The most multi-tile cameras (those whose lens is rendered as several tiles) to render in one view
-  // family, holding all their tiles. As for single-view cameras, they must be of one actor and sit
-  // within the maximum grouped camera separation of each other. 0 or 1: every camera renders its
+  // family, holding all their tiles. As for single-view cameras, they must belong to one actor or
+  // to actors attached to one, and sit within the maximum grouped camera separation of each other. 0 or 1: every camera renders its
   // own family. At most 16. A family's intermediate render targets are sized for all of its tiles
   // together, so a larger family saves more render time and needs more GPU memory at once.
   int32 max_cameras = 1;
 }
 
 message SetMaxGroupedCameraSeparationRequest {
-  // The farthest apart, in meters, two cameras of one actor may be to render in one view family.
+  // The farthest apart, in meters, two cameras of one actor, or of actors attached to
+  // one, may be to render in one view family.
   // A family shares one global illumination scene, positioned for one of its cameras, which matches
   // each camera rendering alone only while the cameras sit close together.
   double max_separation = 1;

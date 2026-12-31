@@ -435,9 +435,17 @@ namespace
 		return FindFamilySettingsMismatch(Primary->GetTilesTextureTarget(), Camera->GetTilesTextureTarget(), Primary, Camera, PrimaryPrepared, Prepared, MaxSeparation);
 	}
 
+	// A camera on an actor attached to another can share its name with one on the next such actor, so it
+	// is named with its actor's.
+	FString DescribeCamera(const UTempoCamera* Camera)
+	{
+		const AActor* Owner = Camera->GetOwner();
+		return Owner && Owner->GetAttachParentActor() ? FString::Printf(TEXT("%s of %s"), *Camera->GetSensorName(), *Owner->GetName()) : Camera->GetSensorName();
+	}
+
 	FString DescribeCameras(TConstArrayView<UTempoCamera*> Cameras)
 	{
-		return FString::JoinBy(Cameras, TEXT(", "), [](const UTempoCamera* Camera) { return Camera->GetSensorName(); });
+		return FString::JoinBy(Cameras, TEXT(", "), &DescribeCamera);
 	}
 
 	// The outcomes LogGroupOutcome tells apart.
@@ -587,7 +595,7 @@ void UTempoSensorServiceSubsystem::LogGroupOutcome(int32 GroupId, uint8 Outcome,
 	if (!bAlreadyLogged)
 	{
 		UE_LOG(LogTempoSensors, Display, TEXT("Camera grouping: %s cameras of %s (group %d): %s"),
-			Group.bTiled ? TEXT("multi-tile") : TEXT("single-view"), *GetNameSafe(Group.Owner.Get()), GroupId, *Describe());
+			Group.bTiled ? TEXT("multi-tile") : TEXT("single-view"), *GetNameSafe(Group.Root.Get()), GroupId, *Describe());
 	}
 }
 
@@ -666,6 +674,16 @@ void UTempoSensorServiceSubsystem::PruneCameraGroups()
 	}
 }
 
+const AActor* UTempoSensorServiceSubsystem::GetGroupRoot(const AActor* Owner)
+{
+	const AActor* Root = Owner;
+	while (const AActor* Parent = Root ? Root->GetAttachParentActor() : nullptr)
+	{
+		Root = Parent;
+	}
+	return Root;
+}
+
 void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene, TConstArrayView<ITempoSensorInterface*> Sensors, int32 MaxViews, int32 MaxTiledCameras, double MaxSeparation)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(TempoSensorsRenderCapturesGrouped);
@@ -676,16 +694,17 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 		LastMaxTiledCameras = MaxTiledCameras;
 		LastMaxSeparation = MaxSeparation;
 		ResetCameraGroups();
-		UE_LOG(LogTempoSensors, Display, TEXT("Camera grouping: on for the cameras of one actor within %.2f m of each other, up to %d single-view cameras per family (MaxCamerasPerViewFamily) and %d multi-tile cameras per family (MaxTiledCamerasPerViewFamily); under 2 is off"),
+		UE_LOG(LogTempoSensors, Display, TEXT("Camera grouping: on for the cameras of one actor, or of actors attached to one, within %.2f m of each other, up to %d single-view cameras per family (MaxCamerasPerViewFamily) and %d multi-tile cameras per family (MaxTiledCamerasPerViewFamily); under 2 is off"),
 			MaxSeparation / 100.0, MaxViews, MaxTiledCameras);
 	}
 	// A camera that switched between the single-tile and the multi-tile path since it was grouped
-	// gives up its slot, and joins a group of its new kind below.
+	// gives up its slot, and joins a group of its new kind below. So does one whose owner was attached
+	// to something else since, or detached.
 	for (ITempoSensorInterface* Sensor : Sensors)
 	{
 		UTempoCamera* Camera = Cast<UTempoCamera>(Sensor);
 		const FGroupSlot* Slot = Camera ? GroupSlots.Find(Camera) : nullptr;
-		if (Slot && Groups[Slot->Group].bTiled == Camera->IsSingleTileFastPath())
+		if (Slot && (Groups[Slot->Group].bTiled == Camera->IsSingleTileFastPath() || Groups[Slot->Group].Root.Get() != GetGroupRoot(Camera->GetOwner())))
 		{
 			ReleaseGroupSlot(Camera);
 		}
@@ -694,7 +713,8 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 
 	// A camera keeps its group and slot from frame to frame, so its view keeps its place in the
 	// scene textures (its temporal history depends on it). A camera joins the newest group of its
-	// actor that has room, if that group's first camera is close enough, or starts a new one.
+	// root actor (see GetGroupRoot) that has room, if that group's first camera is close enough, or
+	// starts a new one.
 	// Single-tile cameras and multi-tile cameras group separately: a single-tile camera is one view
 	// rendered straight into its final target, a multi-tile camera all of its tiles rendered into its
 	// HDR tile atlas.
@@ -726,7 +746,7 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 			int32 NewestId = INDEX_NONE;
 			for (const TPair<int32, FCameraGroup>& Pair : Groups)
 			{
-				if (Pair.Key > NewestId && Pair.Value.bTiled == bTiled && Pair.Value.Owner.Get() == Camera->GetOwner())
+				if (Pair.Key > NewestId && Pair.Value.bTiled == bTiled && Pair.Value.Root.Get() == GetGroupRoot(Camera->GetOwner()))
 				{
 					NewestId = Pair.Key;
 				}
@@ -742,7 +762,7 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 				}
 				else if (!First || FVector::Dist(First->GetComponentLocation(), Camera->GetComponentLocation()) > MaxSeparation)
 				{
-					WhyNotNewest = FString::Printf(TEXT(" (over %.2f m from %s of group %d)"), MaxSeparation / 100.0, First ? *First->GetSensorName() : TEXT("the first camera"), NewestId);
+					WhyNotNewest = FString::Printf(TEXT(" (over %.2f m from %s of group %d)"), MaxSeparation / 100.0, *(First ? DescribeCamera(First) : FString(TEXT("the first camera"))), NewestId);
 				}
 				else
 				{
@@ -753,7 +773,7 @@ void UTempoSensorServiceSubsystem::RenderCapturesGrouped(FSceneInterface* Scene,
 			{
 				GroupId = NextGroupId++;
 				FCameraGroup& NewGroup = Groups.Add(GroupId);
-				NewGroup.Owner = Camera->GetOwner();
+				NewGroup.Root = GetGroupRoot(Camera->GetOwner());
 				NewGroup.First = Camera;
 				NewGroup.bTiled = bTiled;
 			}
@@ -862,7 +882,7 @@ void UTempoSensorServiceSubsystem::RenderFamily(FSceneInterface* Scene, int32 Gr
 		{
 			LogGroupOutcome(GroupId, static_cast<uint8>(EGroupOutcome::Mismatch), PointerHash(Mismatch), GetSlotMask({ Members[0].Camera, Camera }), [&]()
 			{
-				return FString::Printf(TEXT("%s renders alone, not in a family with %s: %s"), *Camera->GetSensorName(), *Members[0].Camera->GetSensorName(), Mismatch);
+				return FString::Printf(TEXT("%s renders alone, not in a family with %s: %s"), *DescribeCamera(Camera), *DescribeCamera(Members[0].Camera), Mismatch);
 			});
 			// Renders alone, as it would without grouping.
 			SetLumenSceneOwner(Camera, nullptr);
@@ -993,8 +1013,8 @@ void UTempoSensorServiceSubsystem::RenderTiledFamily(FSceneInterface* Scene, int
 		{
 			LogGroupOutcome(GroupId, static_cast<uint8>(EGroupOutcome::Mismatch), PointerHash(Mismatch), GetSlotMask({ Camera }), [&]()
 			{
-				return FString::Printf(TEXT("%s renders alone, not in a family%s: %s"), *Camera->GetSensorName(),
-					Members.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" with %s"), *Members[0].Camera->GetSensorName()), Mismatch);
+				return FString::Printf(TEXT("%s renders alone, not in a family%s: %s"), *DescribeCamera(Camera),
+					Members.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" with %s"), *DescribeCamera(Members[0].Camera)), Mismatch);
 			});
 			Alone.Add({ Camera, MoveTemp(Prepared) });
 			continue;
@@ -1117,7 +1137,7 @@ void UTempoSensorServiceSubsystem::RenderTiledFamily(FSceneInterface* Scene, int
 	LogGroupOutcome(GroupId, static_cast<uint8>(EGroupOutcome::Formed), GetTypeHash(AtlasSize), GetSlotMask(MemberCameras), [&]()
 	{
 		return FString::Printf(TEXT("family of %d cameras (%s), %d tiles, rendered at %dx%d, first camera %s"),
-			Members.Num(), *DescribeCameras(MemberCameras), NumViews, AtlasSize.X, AtlasSize.Y, *Members[0].Camera->GetSensorName());
+			Members.Num(), *DescribeCameras(MemberCameras), NumViews, AtlasSize.X, AtlasSize.Y, *DescribeCamera(Members[0].Camera));
 	});
 
 	TArray<TempoMultiViewCapture::FViewSetup> Views;
