@@ -131,9 +131,15 @@ ci_files() {
     put_ci "$HERE/machine.env.example" "$home/machine.env"
     echo "Wrote $home/machine.env from the example: check it for this machine's engines."
   fi
-  # Unreal Build Accelerator is left on (it crashed on the Mac, not here). To turn it off, or to cap a
-  # build's parallelism, see macos/BuildConfiguration.xml; on Linux the file goes in
-  # ~/.config/Unreal Engine/UnrealBuildTool/ of the CI user.
+  # Unreal Build Accelerator is off: see BuildConfiguration.xml. A file already there may hold this
+  # machine's own settings (a parallelism cap, say), so it is kept, and only checked.
+  local ubt="/home/$CI_USER/.config/Unreal Engine/UnrealBuildTool"
+  as_ci mkdir -p "$ubt"
+  if ! as_ci test -s "$ubt/BuildConfiguration.xml"; then
+    put_ci "$HERE/BuildConfiguration.xml" "$ubt/BuildConfiguration.xml"
+  elif ! as_ci grep -qi '<bAllowUBAExecutor>[[:space:]]*false' "$ubt/BuildConfiguration.xml"; then
+    echo "WARNING: $ubt/BuildConfiguration.xml leaves Unreal Build Accelerator on: merge in $HERE/BuildConfiguration.xml." >&2
+  fi
   as_ci chmod 600 "$home/slack-webhook" "$home/healthchecks-url" 2>/dev/null || true
 }
 

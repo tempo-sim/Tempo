@@ -103,9 +103,9 @@ and the healthchecks.io URL stay on the machine.
   `BuildConfiguration.xml`, never through the repo.
 - **The tests' endpoints are per engine:** ports 10057 and 10058, and on Linux sockets in
   `/tmp/tempo-ci-<version>.sock`. Nothing else on the machine may hold those ports.
-- **Unreal Build Accelerator** crashed on the Mac and is disabled there in the user's
-  `BuildConfiguration.xml` (`macos/BuildConfiguration.xml`). On Linux and Windows, try it first;
-  disable it the same way only if it misbehaves. That file's location is per OS (`~/.config/Unreal Engine/UnrealBuildTool/` on Linux,
+- **Unreal Build Accelerator** crashed on the Mac and on Linux and is disabled on both in the user's
+  `BuildConfiguration.xml` (`macos/BuildConfiguration.xml`, `linux/BuildConfiguration.xml`), which each
+  `bootstrap.sh` installs. On Windows, try it first; disable it the same way only if it misbehaves. That file's location is per OS (`~/.config/Unreal Engine/UnrealBuildTool/` on Linux,
   `%APPDATA%\Unreal Engine\UnrealBuildTool\` on Windows).
 - **Service environment matters.** On the Mac, the stock runner service's session setting made the
   packaged sim die intermittently at launch with no output. If a sim crashes at launch with an empty
