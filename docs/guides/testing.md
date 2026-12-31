@@ -83,8 +83,9 @@ Plugins/Tempo/Scripts/TestRustAPI.sh integration    # against a live sim
 
 | Group (`--test`) | Needs a running sim? | Covers |
 |---|---|---|
-| `contract` | no (compile only) | the generated crate compiles and exposes the expected modules, functions and proto types — a renamed or dropped symbol breaks the build |
+| `contract` | no | the generated crate compiles and exposes the expected modules, functions and proto types — a renamed or dropped symbol breaks the build — and the crate's own unit tests |
 | `integration` | yes | level name, spawn / query / destroy, and a coordinate round trip against a live sim |
+| `shared_memory` | yes **+ GPU** | a camera's images through [shared memory](../clients/connecting.md#shared-memory) match the ones sent over gRPC (needs `TEMPO_SIM_RENDER=1`) |
 
 The crate under test is the one shipped in a packaged build at `Packaged/API/Rust/tempo-sim/`,
 which requires packaging with `TEMPO_GEN_RUST_API=1`. `TestRustAPI.sh` copies it into

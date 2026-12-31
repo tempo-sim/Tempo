@@ -152,6 +152,136 @@ overrides the environment.
     the socket's directory bind-mounted (and a matching uid); a client on another machine needs TCP.
     Windows has no support for this transport in Tempo's gRPC build — use a port there.
 
+## Shared memory, for large sensor data { #shared-memory }
+
+When the client and the sim are on the same machine, the generated Python, Rust and C++ clients
+receive large sensor payloads (images, depth, labels, dense lidar scans) through **shared memory**
+instead of the gRPC connection. **It is on by default** and needs no code: the stream functions, their
+messages and their order are the same either way. It works on Linux, macOS and Windows, over a port or
+a Unix domain socket.
+
+A stream uses it when all of these hold, and otherwise carries its payloads over gRPC:
+
+- the client connects over loopback (`localhost`) or a Unix domain socket;
+- the client can open the sim's shared memory: same user, and [not isolated in a container](#shared-memory-containers);
+- the message has a `bytes` field of at least 64 KiB. Smaller fields always go over gRPC;
+- the call goes through a generated wrapper (`stream_color_images`, ...), not a raw gRPC stub.
+
+The first message or so of every stream goes over gRPC, while the client attaches. So do the first ones
+after a stream's messages grow, when a camera's resolution is raised say, while it attaches to a larger
+buffer.
+
+### When it matters
+
+It removes most of the cost of *moving* data, not of rendering it, so it helps when transport is a
+real share of each frame:
+
+| Your setup | Expect |
+|---|---|
+| Large images or dense lidar, a fast GPU, a client on the same machine | Shorter frames, most visibly when the client waits for every sensor before it steps |
+| A sim limited by rendering | Little or no change in sim speed |
+| Small payloads: H.264 video, bounding boxes, a default lidar's segments | No change; they are under the threshold |
+| A client on another machine | No change; it can't be used. Consider [compression](#compression) or [H.264 video](../plugins/tempo-sensors.md#stream-h264-video) |
+
+There is usually no reason to turn it off. Do so to rule it out while debugging, to compare
+performance, or where memory is too tight for it.
+
+### Turning it off
+
+=== "One client"
+
+    ```bash
+    TEMPO_SHARED_MEMORY=0 python my_client.py    # the same variable for Rust and C++ clients
+    ```
+
+=== "The whole sim"
+
+    ```ini
+    ; Config/DefaultEngine.ini
+    [SystemSettings]
+    Tempo.SharedMemory=0
+    ```
+
+Both apply to streams opened afterwards. The
+[settings reference](../reference/settings.md#shared-memory) lists the server's other variables.
+
+### How much memory it uses
+
+Each stream has its own buffer of three messages, so two clients streaming one camera use twice as
+much. At 1920x1080:
+
+| Stream | Per stream |
+|---|---|
+| Color | 19 MB |
+| Depth | 25 MB |
+| Labels | 6 MB |
+
+Eight such cameras streaming all three need about 400 MB. When the memory can't be had, the sim logs
+a warning and the messages that needed it go over gRPC:
+
+```text
+LogTempoCore: Warning: Could not size a 24.9 MB shared-memory segment (is /dev/shm full?). Messages that need it go inline.
+```
+
+A client that falls three messages behind gets further ones over gRPC until it catches up. The sim
+never waits for it.
+
+The memory is freed when the stream ends. A sim that is killed just as a stream starts can leave a buffer
+behind on Linux and macOS. The next sim you run removes it when it first uses shared memory.
+
+### Containers { #shared-memory-containers }
+
+On Linux, a container has its own `/dev/shm` and its own network, and shared memory needs both to be
+shared with the sim, along with a matching uid:
+
+```bash
+# The sim on the host, the client in a container
+docker run --network=host --ipc=host --user "$(id -u)" my-client
+
+# Each in a container of its own
+docker run --name sim --ipc=shareable --shm-size=1g my-sim
+docker run --network=container:sim --ipc=container:sim my-client
+```
+
+- **`/dev/shm` is 64 MB in a container by default**, about one 1080p camera with color, depth and
+  labels. Raise it with `--shm-size` on the container that owns it.
+- A bind-mounted [Unix domain socket](#several-sims-on-one-machine-without-ports) can stand in for the
+  shared network, but not for the shared `/dev/shm`.
+- Without the shared network, the client doesn't look local and shared memory is never offered. With
+  it but without the shared `/dev/shm`, the client warns once and carries on over gRPC:
+
+    ```text
+    Tempo shared memory is unavailable (could not open shared-memory segment ...); payloads arrive inline.
+    ```
+
+    That process doesn't ask that sim (that address) again, so restart the client after fixing the cause.
+    Other sims are unaffected.
+
+### Checking that it is in use
+
+The sim logs a line for each stream that uses it, once the client has attached:
+
+```text
+LogTempoCore: A client on this machine is receiving TempoSensors.ColorImage messages through shared memory (18.7 MB).
+```
+
+No such line for a stream means that its messages all go over gRPC: go through the conditions at the top
+of this section.
+
+For how much goes through it, the sim's write stats keep count:
+
+```python
+import tempo_sim.tempo_core as tc
+
+tc.set_console_variable(name="Tempo.WriteStats", value="1")
+# ... stream for a while ...
+print(tc.exec_console_command(command="Tempo.WriteStats.Dump").output)
+tc.set_console_variable(name="Tempo.WriteStats", value="0")
+```
+
+`shm_messages` is the number of messages sent through shared memory. `shm_fallbacks` is the number
+that went over gRPC because the client was behind.
+
 ## Request timeout
 
 By default a call waits as long as the server takes. A process that must not hang on a wedged sim

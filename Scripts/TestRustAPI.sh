@@ -12,8 +12,9 @@
 #
 # Usage:
 #   Scripts/TestRustAPI.sh                  # all tests
-#   Scripts/TestRustAPI.sh contract         # compile/surface check only (no sim launched)
+#   Scripts/TestRustAPI.sh contract         # compile/surface check and the crate's own unit tests (no sim)
 #   Scripts/TestRustAPI.sh integration      # behavior tests against a running sim
+#   TEMPO_SIM_RENDER=1 Scripts/TestRustAPI.sh shared_memory   # the shared-memory transport (needs a GPU)
 #
 # Env:
 #   TEMPO_PACKAGED_DIR     Path to the Packaged folder (defaults to <project root>/Packaged).
@@ -22,6 +23,8 @@
 #   TEMPO_SERVER_PORT      gRPC port the sim should listen on (default 10001).
 #   TEMPO_SERVER_SOCKET    A Unix domain socket for the sim to listen on instead of a port
 #                          (Linux/macOS). Takes precedence over TEMPO_SERVER_PORT.
+#   TEMPO_SIM_RENDER       1 renders off-screen instead of -nullrhi. The shared_memory group needs it.
+#   TEMPO_SIM_EXTRA_ARGS   More arguments for the sim.
 
 set -e
 # Never fail silently: report the line and exit code on any set -e abort. (The EXIT trap installed
@@ -33,6 +36,12 @@ TEMPO_ROOT=$( cd -- "$SCRIPT_DIR/.." &> /dev/null && pwd )
 GROUP="${1:-}"
 PORT="${TEMPO_SERVER_PORT:-10001}"
 SOCKET="${TEMPO_SERVER_SOCKET:-}"
+
+# This group streams a camera, so it needs a sim that renders, and a GPU for it to render with.
+if [ "$GROUP" = "shared_memory" ] && [ "${TEMPO_SIM_RENDER:-0}" != "1" ]; then
+  echo "FAILED: the shared_memory group needs a sim that renders. Set TEMPO_SIM_RENDER=1." 1>&2
+  exit 1
+fi
 
 if ! command -v cargo >/dev/null 2>&1; then
   echo "FAILED: cargo not on PATH." 1>&2
@@ -197,7 +206,7 @@ if [ "$GROUP" != "contract" ]; then
     # Under job control, so the sim leads a process group cleanup can signal as a whole.
     set -m
     "$BINARY" "$RHI_ARG" -unattended -nopause -nosound -nosplash \
-      "${ENDPOINT_ARG[@]}" "${LLM_ARG[@]}" -stdout -fullstdoutlogoutput > "$REPORT_DIR/sim.log" 2>&1 &
+      "${ENDPOINT_ARG[@]}" "${LLM_ARG[@]}" ${TEMPO_SIM_EXTRA_ARGS:-} -stdout -fullstdoutlogoutput > "$REPORT_DIR/sim.log" 2>&1 &
     SIM_PID=$!
     set +m
 
@@ -247,5 +256,13 @@ echo "Running Rust API tests (group='${GROUP:-all}') against the packaged crate 
 set +e
 cargo "${CARGO_ARGS[@]}" -- "${HARNESS_ARGS[@]}" 2>&1 | tee "$REPORT_DIR/cargo-${GROUP:-all}.log"
 STATUS=${PIPESTATUS[0]}
+if [ "$GROUP" = "contract" ]; then
+  # The crate's own unit tests, in the vendored copy. Its dependencies are built already, in this target directory.
+  echo "Running the packaged crate's unit tests ..."
+  CARGO_TARGET_DIR="$CRATE_DIR/target" cargo test --manifest-path "$CRATE_DIR/vendor/tempo-sim/Cargo.toml" --lib \
+    2>&1 | tee "$REPORT_DIR/cargo-unit.log"
+  UNIT_STATUS=${PIPESTATUS[0]}
+  [ "$STATUS" -ne 0 ] || STATUS=$UNIT_STATUS
+fi
 set -e
 exit "$STATUS"

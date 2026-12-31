@@ -38,6 +38,22 @@
     failure is a warning and the package ships without the reflected API, or, when only the C++
     classes failed to build, with the Python and Rust ones alone.
 
+## Client connection
+
+`TEMPO_SHARED_MEMORY`
+
+:   Set to `0` to receive large sensor payloads over gRPC rather than through shared memory. On by
+    default, for a client on the sim's machine. Read by the Python, Rust and C++ clients.
+
+    [:octicons-arrow-right-24: Shared memory](../clients/connecting.md#shared-memory)
+
+`TEMPO_SERVER_SOCKET`, `TEMPO_SERVER_ADDRESS`, `TEMPO_SERVER_PORT`
+
+:   Where the client connects unless told otherwise in code. Read by the Python and Rust clients; a C++
+    client calls `set_server` or `set_socket`.
+
+    [:octicons-arrow-right-24: One variable for both sides](../clients/connecting.md#one-variable-for-both-sides)
+
 ## Testing
 
 These are read by `Scripts/TestPythonAPI.sh` and `Scripts/TestRustAPI.sh`.

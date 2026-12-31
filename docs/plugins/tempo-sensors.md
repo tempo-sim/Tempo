@@ -111,6 +111,9 @@ Every measurement is its own streaming RPC, and `get_available_sensors()` tells 
 | `stream_lidar_scans` | `LidarScanSegment`s. |
 | `stream_video` | H.264 `VideoFrame`s. |
 
+A client on the sim's machine receives large payloads through
+[shared memory](../clients/connecting.md#shared-memory), automatically.
+
 ### Configure a camera
 
 The properties most worth knowing about — all `EditAnywhere` / `BlueprintReadWrite`, all

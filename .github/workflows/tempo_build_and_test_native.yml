@@ -50,8 +50,8 @@ jobs:
       require_reflected_api: true
       automation_test_filter: Tempo.
       # The same groups the Linux fan-out jobs in tempo_build_and_package.yml run (codegen stays
-      # Linux-only: nothing it checks depends on the platform), and sensors, which renders and so runs
-      # only here, where there is a GPU.
+      # Linux-only: nothing it checks depends on the platform), and sensors and the clients' shared_memory
+      # groups, which render and so run only here, where there is a GPU.
       # A machine may add sim arguments of its own through TEMPO_SIM_EXTRA_ARGS (a GPU driver workaround, say:
       # CI/Machines/linux/machine.env.example), which the sensors line keeps.
       # Sensors runs without the ROS plugins: its tests load a level, and TempoROS crashes when a node
@@ -66,6 +66,8 @@ jobs:
         rust-contract: Scripts/TestRustAPI.sh contract
         rust-integration: Scripts/TestRustAPI.sh integration
         rust-typed: Scripts/TestRustAPI.sh typed
+        rust-shared-memory: TEMPO_SIM_RENDER=1 TEMPO_SIM_EXTRA_ARGS="${TEMPO_SIM_EXTRA_ARGS:-} -DisablePlugins=TempoROS,TempoROSBridge" Scripts/TestRustAPI.sh shared_memory
         cpp-contract: Scripts/TestCppAPI.sh contract
         cpp-integration: Scripts/TestCppAPI.sh integration
         cpp-typed: Scripts/TestCppAPI.sh typed
+        cpp-shared-memory: TEMPO_SIM_RENDER=1 TEMPO_SIM_EXTRA_ARGS="${TEMPO_SIM_EXTRA_ARGS:-} -DisablePlugins=TempoROS,TempoROSBridge" Scripts/TestCppAPI.sh shared_memory

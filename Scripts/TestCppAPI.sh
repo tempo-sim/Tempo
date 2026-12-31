@@ -16,6 +16,7 @@
 #   Scripts/TestCppAPI.sh contract         # links, conversions, the typed hierarchy (no sim)
 #   Scripts/TestCppAPI.sh integration      # the RPC client against a running sim
 #   Scripts/TestCppAPI.sh typed            # the reflected API against a running sim
+#   TEMPO_SIM_RENDER=1 Scripts/TestCppAPI.sh shared_memory   # the shared-memory transport (needs a GPU)
 #
 # Env:
 #   TEMPO_PACKAGED_DIR     Path to the Packaged folder (defaults to <project root>/Packaged).
@@ -23,6 +24,8 @@
 #   TEMPO_SERVER_PORT      gRPC port the sim should listen on (default 10001).
 #   TEMPO_SERVER_SOCKET    A Unix domain socket for the sim to listen on instead of a port
 #                          (Linux/macOS). Takes precedence over TEMPO_SERVER_PORT.
+#   TEMPO_SIM_RENDER       1 renders off-screen instead of -nullrhi. The shared_memory group needs it.
+#   TEMPO_SIM_EXTRA_ARGS   More arguments for the sim.
 
 set -e
 trap 'echo "TestCppAPI.sh: failed at line $LINENO (exit $?)" >&2' ERR
@@ -34,9 +37,15 @@ PORT="${TEMPO_SERVER_PORT:-10001}"
 SOCKET="${TEMPO_SERVER_SOCKET:-}"
 
 case "$GROUP" in
-  contract|integration|typed) ;;
-  *) echo "Usage: TestCppAPI.sh contract|integration|typed" 1>&2; exit 2 ;;
+  contract|integration|shared_memory|typed) ;;
+  *) echo "Usage: TestCppAPI.sh contract|integration|shared_memory|typed" 1>&2; exit 2 ;;
 esac
+
+# This group streams a camera, so it needs a sim that renders, and a GPU for it to render with.
+if [ "$GROUP" = "shared_memory" ] && [ "${TEMPO_SIM_RENDER:-0}" != "1" ]; then
+  echo "FAILED: the shared_memory group needs a sim that renders. Set TEMPO_SIM_RENDER=1." 1>&2
+  exit 1
+fi
 
 if ! command -v cmake >/dev/null 2>&1; then
   echo "FAILED: cmake not on PATH." 1>&2
@@ -135,6 +144,9 @@ if [ "$GROUP" != "contract" ]; then
   chmod -R +x "$PACKAGED_DIR/Linux" "$PACKAGED_DIR/Mac" "$PACKAGED_DIR/Windows" 2>/dev/null || true
   BINARY=$("$SCRIPT_DIR"/FindPackagedBinary.sh "$PACKAGED_DIR") || exit 1
 
+  RHI_ARG="-nullrhi"
+  [ "${TEMPO_SIM_RENDER:-0}" = "1" ] && RHI_ARG="-RenderOffScreen"
+
   if [ -n "$SOCKET" ]; then
     ENDPOINT_ARG=(-ServerSocket="$SOCKET")
     echo "Launching sim: $BINARY (socket $SOCKET)"
@@ -155,8 +167,8 @@ if [ "$GROUP" != "contract" ]; then
     LAUNCHED=$SECONDS
     # Under job control, so the sim leads a process group cleanup can signal as a whole.
     set -m
-    "$BINARY" -nullrhi -unattended -nopause -nosound -nosplash \
-      "${ENDPOINT_ARG[@]}" "${LLM_ARG[@]}" -stdout -fullstdoutlogoutput > "$REPORT_DIR/sim.log" 2>&1 &
+    "$BINARY" "$RHI_ARG" -unattended -nopause -nosound -nosplash \
+      "${ENDPOINT_ARG[@]}" "${LLM_ARG[@]}" ${TEMPO_SIM_EXTRA_ARGS:-} -stdout -fullstdoutlogoutput > "$REPORT_DIR/sim.log" 2>&1 &
     SIM_PID=$!
     set +m
 

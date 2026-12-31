@@ -11,8 +11,9 @@ Python side. `Scripts/TestRustAPI.sh <group>` runs `cargo test --test <group>`.
 
 | Group (`--test`) | Needs running sim? | Covers |
 |---|---|---|
-| `contract` | no (compile only) | the generated crate compiles and exposes the expected modules, functions, and proto types — a renamed/dropped symbol breaks the build |
+| `contract` | no | the generated crate compiles and exposes the expected modules, functions, and proto types — a renamed/dropped symbol breaks the build. The script also runs the crate's own unit tests (`cargo test --lib`) |
 | `integration` | yes | level name + spawn/query/destroy + coordinate round trip against a live sim |
+| `shared_memory` | yes, rendering | a camera's images through shared memory match the ones sent inline, byte for byte. Needs a GPU and `TEMPO_SIM_RENDER=1`; skipped without it when every group runs |
 | `typed` | yes | the reflected API: inherited members through `Deref`, a `BlueprintSetter` write, batching, components, discovery by type, `is_a`, `check_schema`, and the `_async` twins |
 
 ## The `typed` group is its own crate
@@ -49,3 +50,5 @@ log to `Saved/RustTestReport/` (override with `TEMPO_TEST_REPORT_DIR`).
 `TEMPO_SERVER_PORT` picks the port. `TEMPO_SERVER_SOCKET=run-a.sock` runs the sim on a Unix domain
 socket instead (Linux/macOS), so several test runs can share a machine without each claiming a
 port; it takes precedence over the port.
+
+`TEMPO_SIM_RENDER=1` makes the sim render off-screen, and `TEMPO_SIM_EXTRA_ARGS` adds arguments of your own.
