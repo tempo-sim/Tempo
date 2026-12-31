@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- Tempo CI machine: processes UBA's local executor launches on Linux intermittently segfault before main()
+     (UE 5.7, about one build in twenty), which fails the build. With no remote helpers it buys nothing over
+     the parallel executor. -->
+<Configuration xmlns="https://www.unrealengine.com/BuildConfiguration">
+  <BuildConfiguration>
+    <bAllowUBAExecutor>false</bAllowUBAExecutor>
+  </BuildConfiguration>
+</Configuration>
