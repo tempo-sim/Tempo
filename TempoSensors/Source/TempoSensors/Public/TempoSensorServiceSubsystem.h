@@ -61,6 +61,10 @@ public:
 
 	virtual void OnWorldTickEnd(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
+	// Render thread, at the end of the frame: read back every sensor whose render fence has signalled.
+	// Does nothing while a garbage collection runs, and never waits for one.
+	static void PollReadbacks_RenderThread(TWeakObjectPtr<const UTempoSensorServiceSubsystem> WeakThis);
+
 	void ForEachActiveSensor(const TFunction<void(class ITempoSensorInterface*)>& Callback) const;
 
 	void GetAvailableSensors(const TempoCore::Empty& Request, const TResponseDelegate<TempoSensors::AvailableSensorsResponse>& ResponseContinuation) const;
@@ -114,6 +118,7 @@ protected:
 	TSharedRef<std::atomic<int32>> ReadbackPollsQueued = MakeShared<std::atomic<int32>>(0);
 
 	FDelegateHandle BetweenFramesPollHandle;
+	FDelegateHandle EndFrameRTHandle;
 
 	// The active sensors, gathered once per engine frame: OnBetweenFramesPoll runs every millisecond or
 	// so, too often for ForEachActiveSensor's search. The set can change between steps (spawn
