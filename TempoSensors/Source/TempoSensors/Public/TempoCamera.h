@@ -24,6 +24,9 @@ class FTextureRenderTargetResource;
 
 class FTempoMotionVectorRewarpViewExtension;
 class FTempoCustomDepthSkipViewExtension;
+class FTempoCameraEncodedImages;
+class FTempoCameraSplitBuffers;
+struct FTempoCameraSplitRead;
 class FTempoCameraExposureMeter;
 struct FLensModel;
 struct FDistortionRenderConfig;
@@ -353,6 +356,8 @@ public:
 	void RequestMeasurement(FDepthImageRequest Request);
 	void RequestMeasurement(FBoundingBoxesRequest Request);
 	void RequestMeasurement(FVideoRequest Request);
+	// Game thread only.
+	void RequestMeasurement(FEncodedImageRequest Request);
 
 	// The same, answered with gRPC messages.
 	void RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation);
@@ -389,6 +394,8 @@ public:
 	// Render-thread hook. Encodes a frame for any pending video stream subscribers, layered on top
 	// of the base CPU readback path. Called via UTempoSensorServiceSubsystem::OnRenderFrameCompleted.
 	virtual void OnRenderCompleted() override;
+	virtual bool IsAwaitingRender() override;
+	virtual void BlockUntilMeasurementsReady() const override;
 
 	// Releases the motion vector rewarp extension once Super has deactivated the tiles.
 	virtual void OnUnregister() override;
@@ -442,7 +449,7 @@ public:
 protected:
 	// Whether to capture this frame: a request is waiting, or one has been since the last capture. See
 	// bRequestedSinceCapture.
-	virtual bool HasPendingRequests() const override { return bRequestedSinceCapture || HasPendingCameraRequests(); }
+	virtual bool HasPendingRequests() const override { return bRequestedSinceCapture || HasPendingCameraRequests() || !PendingEncodedImageRequests.IsEmpty(); }
 	virtual int32 GetNumActiveTiles() const override;
 	virtual void RenderCapture() override;
 
@@ -628,6 +635,9 @@ protected:
 	TArray<FDepthImageRequest> PendingDepthImageRequests;
 	TArray<FBoundingBoxesRequest> PendingBoundingBoxesRequests;
 	mutable FCriticalSection RequestsMutex;
+	// Taken by the next capture that can answer them. Game thread only.
+	TArray<FEncodedImageRequest> PendingEncodedImageRequests;
+	TSharedPtr<FTempoCameraEncodedImages, ESPMode::ThreadSafe> EncodedImages;
 	bool bDepthRequestedSinceSend = false;
 	// Whether an image request has been waiting at some point since the last capture: set as one
 	// arrives, and by a capture that leaves one waiting. Game thread only. The server takes a stream's
@@ -645,6 +655,19 @@ protected:
 	// HasPendingMeasurementRequests.
 	enum ERequestKind : uint8 { RK_Color = 1, RK_Label = 2, RK_Depth = 4, RK_BoundingBoxes = 8 };
 	uint8 GetPendingRequestKinds_Locked() const;
+	// The kinds a completed read can answer.
+	static uint8 GetServedRequestKinds(const FTextureRead& Read);
+	// The kinds requested lately, whether or not one is waiting. The GPU splits out an image of each (see
+	// FTempoCameraSplitRead), so that a stream whose next request comes after the capture finds its image
+	// there. Under RequestsMutex.
+	uint8 GetRecentRequestKinds_Locked() const;
+	uint64 LastRequestFrames[4] = {};
+	bool bRequestedBefore[4] = {};
+	static constexpr int32 RequestKindForgetFrames = 30;
+	void AddRequestKind_Locked(ERequestKind Kind);
+	// What to have the GPU split out of this capture, or null to read the packed image back.
+	TSharedPtr<FTempoCameraSplitRead> MakeSplitRead(bool bColorRendered, bool bLabelsRendered);
+	TSharedPtr<FTempoCameraSplitBuffers> SplitBuffers;
 	static uint8 GetRequestKinds(const TArray<FColorImageRequest>& ColorRequests, const TArray<FLabelImageRequest>& LabelRequests,
 		const TArray<FDepthImageRequest>& DepthRequests, const TArray<FBoundingBoxesRequest>& BoundingBoxRequests);
 	uint8 LastAnsweredRequestKinds = 0;

@@ -54,6 +54,7 @@ making it into the package is the first thing to check.
 import asyncio
 import math
 import os
+import re
 import statistics
 import struct
 import time
@@ -79,6 +80,10 @@ RIG_ORIGIN = tuple(float(v) for v in os.environ.get("TEMPO_TEST_RIG_ORIGIN", "0,
 # How many frames each test inspects. Enough to see a systematic off-by-one, short enough that a
 # rendering test stays tolerable to run by hand.
 NUM_FRAMES = 8
+
+# A camera that streamed bounding boxes leaves its images to the CPU until this many frames after
+# (UTempoCamera::RequestKindForgetFrames, and one).
+BOXES_FORGOTTEN_FRAMES = 31
 
 # The camera is stepped along its view axis by these amounts (meters) between frames. They are
 # deliberately NOT uniform: with a constant step, a frame that is one capture behind still shows a
@@ -148,20 +153,27 @@ def _center_truth(owner, header):
     return hit.distance_m if hit.hit else None
 
 
-async def _capture_frames(owner, sensor, num_frames, move_camera=True):
+async def _capture_frames(owner, sensor, num_frames, move_camera=True, boxes=True):
     """Move the camera between fixed steps and collect matching color/label/depth/box frames.
+
+    Without boxes, the GPU splits the camera's packed image into the ones streamed. With them, the CPU
+    decodes it. So without them, this first steps until an earlier test's are forgotten.
 
     Everything runs on one event loop on purpose. The synchronous stream wrappers drive each
     __anext__ through its own asyncio.run(), which lands on a new loop every time and makes
     TempoContext rebuild the channel underneath the stream — fine for the first frame, fatal for
     the second. Awaiting the async API keeps one channel for the whole session.
     """
+    if not boxes:
+        for _ in range(BOXES_FORGOTTEN_FRAMES):
+            await tc.step()
+
     color_stream = ts.stream_color_images(owner=owner, sensor=sensor).__aiter__()
     label_stream = ts.stream_label_images(owner=owner, sensor=sensor).__aiter__()
     depth_stream = ts.stream_depth_images(owner=owner, sensor=sensor).__aiter__()
-    box_stream = ts.stream_bounding_boxes(owner=owner, sensor=sensor).__aiter__()
-
-    streams = (color_stream, label_stream, depth_stream, box_stream)
+    streams = {"color": color_stream, "label": label_stream, "depth": depth_stream}
+    if boxes:
+        streams["boxes"] = ts.stream_bounding_boxes(owner=owner, sensor=sensor).__aiter__()
     frames = []
     pending = []
     x = RIG_ORIGIN[0]
@@ -173,18 +185,18 @@ async def _capture_frames(owner, sensor, num_frames, move_camera=True):
 
             # Have the next receive outstanding before stepping: a capture only happens when a request
             # is already pending, so issuing them after the step would race the capture.
-            pending = [asyncio.ensure_future(stream.__anext__()) for stream in streams]
+            pending = [asyncio.ensure_future(stream.__anext__()) for stream in streams.values()]
             await asyncio.sleep(0.05)
 
             await tc.step()
 
-            color, label, depth, boxes = await asyncio.wait_for(asyncio.gather(*pending), timeout=60.0)
-            frames.append({"color": color, "label": label, "depth": depth, "boxes": boxes})
+            images = await asyncio.wait_for(asyncio.gather(*pending), timeout=60.0)
+            frames.append(dict(zip(streams, images)))
     finally:
         # End the RPCs while this loop still runs. Left open, they outlive it (asyncio.run's loop
         # leaves its channel behind unclosed), and the next test's step waits for good on a write to
         # a stream nobody reads (see _close).
-        for stream, future in zip(streams, pending or [None] * len(streams)):
+        for stream, future in zip(streams.values(), pending or [None] * len(streams)):
             await _close(stream, future)
 
     return frames
@@ -428,7 +440,8 @@ def pipelining(request):
     _pipelined(False)
 
 
-def test_frame_matches_its_header(camera_rig, pipelining):
+@pytest.mark.parametrize("boxes", [True, False], ids=["cpu_decode", "gpu_split"])
+def test_frame_matches_its_header(camera_rig, pipelining, boxes):
     """Every frame's pixels must describe the pose its own header claims.
 
     The header carries capture_transform, the sensor's world pose at capture time. Raycasting from
@@ -437,7 +450,7 @@ def test_frame_matches_its_header(camera_rig, pipelining):
     and must agree. A frame delivered with someone else's pixels disagrees by a full step.
     """
     owner, sensor = camera_rig
-    frames = asyncio.run(_capture_frames(owner, sensor, NUM_FRAMES))
+    frames = asyncio.run(_capture_frames(owner, sensor, NUM_FRAMES, boxes=boxes))
 
     first = frames[0]["depth"].header
     rot = first.capture_transform.rotation
@@ -478,6 +491,36 @@ def test_frame_matches_its_header(camera_rig, pipelining):
         f"depths barely varied across frames (range {max(observed) - min(observed):.3f} m), so this "
         "test could not have detected a stale frame. Did the camera actually move?"
     )
+
+
+def _split_checks(args=""):
+    """How many captures TempoSensors.Camera.SplitOnGPU 2 has compared, and how many of them differed."""
+    output = tc.exec_console_command(command=f"TempoSensors.Camera.SplitChecks {args}".strip()).output
+    counts = dict(re.findall(r"(\w+)=(\d+)", output))
+    return int(counts["checked"]), int(counts["different"])
+
+
+def test_gpu_split_matches_the_cpu_decode(camera_rig, pipelining):
+    """The images the GPU splits out of a capture must be those the CPU decodes from the same capture:
+    color, in every format, and labels to the byte, and depth to the precision of the GPU's exp2.
+
+    The sim compares them itself, because no two captures are the same: even with nothing moving,
+    anti-aliasing jitters each one. It logs what differed, as an error."""
+    owner, sensor = camera_rig
+    _split_checks("reset")
+    tc.set_console_variable(name="TempoSensors.Camera.SplitOnGPU", value="2")
+    try:
+        asyncio.run(_capture_frames(owner, sensor, NUM_FRAMES, boxes=False))
+        # Clients are answered before the comparison is made.
+        deadline = time.monotonic() + 30.0
+        while (checks := _split_checks())[0] < NUM_FRAMES and time.monotonic() < deadline:
+            time.sleep(0.1)
+    finally:
+        tc.set_console_variable(name="TempoSensors.Camera.SplitOnGPU", value="1")
+
+    checked, different = checks
+    assert checked >= NUM_FRAMES, f"the GPU split only {checked} of {NUM_FRAMES} captures, so the rest were not compared"
+    assert different == 0, f"{different} of {checked} captures were split differently from the CPU's decode; the sim's log says how"
 
 
 def test_no_tearing_within_a_frame(camera_rig, pipelining):
