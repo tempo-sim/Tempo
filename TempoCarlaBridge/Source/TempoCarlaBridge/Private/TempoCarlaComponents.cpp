@@ -48,7 +48,13 @@ void UTempoCarlaCameraComponent::ApplyPostProcess(const ASceneCaptureSensor& Sen
 	const USceneCaptureComponent2D* const CarlaCapture = Sensor.GetCaptureComponent();
 	if (CarlaCapture && Sensor.ArePostProcessingEffectsEnabled() && GetDefault<UTempoCarlaBridgeSettings>()->GetUseCarlaPostProcess())
 	{
-		MergePostProcessOverrides(CarlaCapture->PostProcessSettings, PostProcessSettings);
+		const FPostProcessSettings& CarlaSettings = CarlaCapture->PostProcessSettings;
+		MergePostProcessOverrides(CarlaSettings, PostProcessSettings);
+		// Tempo's cameras meter exposure from a brighter part of the image than Unreal's default, which is
+		// what CARLA's use unless they say otherwise. Left as it is, the image comes out about a stop darker
+		// than CARLA's with the same exposure settings.
+		PostProcessSettings.bOverride_AutoExposureLowPercent = CarlaSettings.bOverride_AutoExposureLowPercent;
+		PostProcessSettings.bOverride_AutoExposureHighPercent = CarlaSettings.bOverride_AutoExposureHighPercent;
 	}
 }
 
