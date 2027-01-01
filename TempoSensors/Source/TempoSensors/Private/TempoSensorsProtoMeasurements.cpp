@@ -5,7 +5,10 @@
 #include "TempoConversion.h"
 #include "TempoLidar.h"
 
+#include "Misc/ScopeLock.h"
+
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -67,10 +70,77 @@ void ToProto(const FFloatInterval& Interval, TempoSensors::Range& Out)
 	Out.set_max(Interval.Max);
 }
 
+// The storage of large bytes fields, kept for the next measurement's. A new string that size is pages the
+// system has yet to map, and is zeroed before the sensor writes every byte of it.
+class FBytesPool
+{
+public:
+	static FBytesPool& Get()
+	{
+		// Never destroyed: a measurement can outlive the module's statics.
+		static FBytesPool* const Pool = new FBytesPool();
+		return *Pool;
+	}
+
+	std::string Take(size_t NumBytes)
+	{
+		std::string Bytes;
+		if (NumBytes >= MinBytes)
+		{
+			FScopeLock Lock(&Mutex);
+			size_t Best = Free.size();
+			for (size_t Index = 0; Index < Free.size(); ++Index)
+			{
+				if (Free[Index].size() >= NumBytes && Free[Index].size() <= 2 * NumBytes
+					&& (Best == Free.size() || Free[Index].size() < Free[Best].size()))
+				{
+					Best = Index;
+				}
+			}
+			if (Best != Free.size())
+			{
+				Bytes = MoveTemp(Free[Best]);
+				Free.erase(Free.begin() + Best);
+				NumFreeBytes -= Bytes.capacity();
+			}
+		}
+		Bytes.resize(NumBytes);
+		return Bytes;
+	}
+
+	void Return(std::string&& Bytes)
+	{
+		if (Bytes.size() < MinBytes)
+		{
+			return;
+		}
+		std::vector<std::string> Dropped;
+		FScopeLock Lock(&Mutex);
+		NumFreeBytes += Bytes.capacity();
+		Free.push_back(MoveTemp(Bytes));
+		// Oldest first: the sizes no sensor asks for any more.
+		while (NumFreeBytes > MaxFreeBytes)
+		{
+			NumFreeBytes -= Free[0].capacity();
+			Dropped.push_back(MoveTemp(Free[0]));
+			Free.erase(Free.begin());
+		}
+	}
+
+private:
+	static constexpr size_t MinBytes = 64 * 1024;
+	static constexpr size_t MaxFreeBytes = 128 * 1024 * 1024;
+
+	FCriticalSection Mutex;
+	// Not a TArray, which would move the strings bytewise.
+	std::vector<std::string> Free;
+	size_t NumFreeBytes = 0;
+};
+
 // The size of a bytes field, whose storage the sensor then writes in place.
 uint8* Resize(std::string& Bytes, int64 NumBytes)
 {
-	Bytes.resize(static_cast<size_t>(NumBytes));
+	Bytes = FBytesPool::Get().Take(static_cast<size_t>(NumBytes));
 	return reinterpret_cast<uint8*>(Bytes.data());
 }
 
@@ -102,6 +172,8 @@ private:
 
 struct FProtoColorImage final : TProtoMeasurement<FTempoColorImage, TempoSensors::ColorImage>
 {
+	virtual ~FProtoColorImage() override { FBytesPool::Get().Return(MoveTemp(*Proto.mutable_data())); }
+
 protected:
 	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_data(), InNumBytes); }
 	virtual void Fill() const override
@@ -114,6 +186,8 @@ protected:
 
 struct FProtoDepthImage final : TProtoMeasurement<FTempoDepthImage, TempoSensors::DepthImage>
 {
+	virtual ~FProtoDepthImage() override { FBytesPool::Get().Return(MoveTemp(*Proto.mutable_depths_m())); }
+
 protected:
 	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_depths_m(), InNumBytes); }
 	virtual void Fill() const override
@@ -125,6 +199,8 @@ protected:
 
 struct FProtoLabelImage final : TProtoMeasurement<FTempoLabelImage, TempoSensors::LabelImage>
 {
+	virtual ~FProtoLabelImage() override { FBytesPool::Get().Return(MoveTemp(*Proto.mutable_data())); }
+
 protected:
 	virtual uint8* AllocateData(int64 InNumBytes) override { return Resize(*Proto.mutable_data(), InNumBytes); }
 	virtual void Fill() const override
@@ -172,6 +248,17 @@ protected:
 
 struct FProtoLidarSegment final : TProtoMeasurement<FTempoLidarSegment, TempoSensors::LidarScanSegment>
 {
+	virtual ~FProtoLidarSegment() override
+	{
+		for (int32 Field = 0; Field < static_cast<int32>(ETempoLidarField::Num); ++Field)
+		{
+			if (Get<uint8>(static_cast<ETempoLidarField>(Field)))
+			{
+				FBytesPool::Get().Return(MoveTemp(*GetBytes(static_cast<ETempoLidarField>(Field))));
+			}
+		}
+	}
+
 protected:
 	virtual uint8* AllocateField(ETempoLidarField Field, int64 NumBytes) override
 	{

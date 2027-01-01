@@ -88,6 +88,30 @@ bool FTempoProtoColorImageTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoProtoRecycledBytesTest,
+	"Tempo.Sensors.ProtoMeasurements.RecycledBytes", TempoProtoMeasurementsTestFlags)
+bool FTempoProtoRecycledBytesTest::RunTest(const FString& Parameters)
+{
+	// Large images take over each other's storage. Each message must still be the size and the bytes of its
+	// own image, whatever the one before it was, and must not change when the next one is written.
+	TArray<TempoSensors::LabelImage> Responses;
+	const TArray<int32> Sizes = { 300000, 300000, 200000, 300000, 100, 299999, 600000 };
+	for (int32 Index = 0; Index < Sizes.Num(); ++Index)
+	{
+		TCollected<TempoSensors::LabelImage> Collected;
+		const FLabelImageRequest Request = TempoSensorsProto::MakeMeasurementRequest(TempoSensors::LabelImageRequest(), Collected.MakeDelegate());
+		const TUniquePtr<FTempoLabelImage> Image = Request.MakeMeasurement();
+		FMemory::Memset(Image->Allocate(Sizes[Index]), static_cast<uint8>(Index + 1), Sizes[Index]);
+		Request.Respond(*Image, FTempoMeasurementStatus());
+		Responses.Add(Collected.Response);
+	}
+	for (int32 Index = 0; Index < Sizes.Num(); ++Index)
+	{
+		TestTrue(TEXT("its own bytes"), Responses[Index].data() == std::string(Sizes[Index], static_cast<char>(Index + 1)));
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoProtoErrorTest,
 	"Tempo.Sensors.ProtoMeasurements.Errors", TempoProtoMeasurementsTestFlags)
 bool FTempoProtoErrorTest::RunTest(const FString& Parameters)

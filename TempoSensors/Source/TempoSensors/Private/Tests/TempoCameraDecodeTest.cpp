@@ -187,7 +187,8 @@ namespace
 			{
 				Slot.Emplace(Response);
 			}
-			++NumResponses;
+			// Requests for different measurements are answered on several threads.
+			FPlatformAtomics::InterlockedIncrement(&NumResponses);
 		};
 		return Request;
 	}
