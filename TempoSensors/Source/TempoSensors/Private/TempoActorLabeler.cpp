@@ -906,9 +906,7 @@ void UTempoActorLabeler::OnWorldBeginPlay(UWorld& InWorld)
 	// actor -- would go unlabeled and draw no custom depth, letting labels behind it show through.
 	FWorldDelegates::LevelAddedToWorld.AddWeakLambda(this, [this](ULevel* Level, UWorld* World)
 	{
-		// Without a table there is nothing to label with (LoadLabelTable labels the world when one
-		// arrives), and LabelActor would log an error per actor.
-		if (World == GetWorld() && Level && SemanticLabelTable)
+		if (World == GetWorld() && Level)
 		{
 			for (AActor* Actor : Level->Actors)
 			{
@@ -1253,12 +1251,8 @@ void UTempoActorLabeler::LabelActor(AActor* Actor)
 		return;
 	}
 
-	if (!SemanticLabelTable)
-	{
-		UE_LOG(LogTempoSensors, Error, TEXT("Semantic Label table was not set"));
-		return;
-	}
-
+	// Without a table an Actor can still earn a label from a runtime override, which relabels only
+	// what has been through here. BuildLabelMaps reports the missing table.
 	FInstanceSemanticIdPair ActorIdPair;
 	if (const TOptional<int32> SemanticId = ResolveActorSemanticId(Actor))
 	{
