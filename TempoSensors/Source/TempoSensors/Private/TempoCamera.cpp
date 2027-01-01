@@ -6,12 +6,14 @@
 #include "TempoCameraExposureMeter.h"
 #include "TempoCameraStreamRequests.h"
 #include "TempoCameraVideoEncoder.h"
+#include "TempoConversion.h"
 #include "TempoCoreUtils.h"
 #include "TempoCustomDepthSkipViewExtension.h"
 #include "TempoSensorsConstants.h"
 #include "TempoMotionVectorRewarpViewExtension.h"
 #include "TempoMultiViewCapture.h"
 #include "TempoSensors.h"
+#include "TempoSensorsProtoMeasurements.h"
 #include "TempoSensorsSettings.h"
 #include "TempoSensorsUtils.h"
 
@@ -556,20 +558,83 @@ namespace
 	};
 }
 
-TempoSensors::ColorEncoding ColorEncodingToProto(EColorImageEncoding Encoding)
+namespace
 {
-	switch (Encoding)
+// The requests of one kind that one decoded measurement answers: those that want it made by the same
+// factory, in the same format.
+template <typename RequestType>
+struct TMeasurementGroup
+{
+	TUniquePtr<typename RequestType::FMeasurement> Measurement;
+	TArray<const RequestType*> Requests;
+};
+
+template <typename RequestType, typename SameFormatType>
+TArray<TMeasurementGroup<RequestType>> GroupRequests(const TArray<RequestType>& Requests, SameFormatType&& SameFormat)
+{
+	TArray<TMeasurementGroup<RequestType>> Groups;
+	for (const RequestType& Request : Requests)
 	{
-		case EColorImageEncoding::BGR8:
+		TMeasurementGroup<RequestType>* Group = Groups.FindByPredicate([&Request, &SameFormat](const TMeasurementGroup<RequestType>& Candidate)
 		{
-			return TempoSensors::ColorEncoding::CE_BGR8;
+			return Candidate.Requests[0]->MakeMeasurement == Request.MakeMeasurement && SameFormat(*Candidate.Requests[0], Request);
+		});
+		if (!Group)
+		{
+			Group = &Groups.AddDefaulted_GetRef();
+			Group->Measurement = Request.MakeMeasurement();
 		}
-		case EColorImageEncoding::RGB8:
-		default:
+		Group->Requests.Add(&Request);
+	}
+	return Groups;
+}
+
+template <typename RequestType>
+TArray<TMeasurementGroup<RequestType>> GroupRequests(const TArray<RequestType>& Requests)
+{
+	return GroupRequests(Requests, [](const RequestType&, const RequestType&) { return true; });
+}
+
+template <typename RequestType>
+void AnswerGroups(const TArray<TMeasurementGroup<RequestType>>& Groups)
+{
+	for (const TMeasurementGroup<RequestType>& Group : Groups)
+	{
+		for (const RequestType* Request : Group.Requests)
 		{
-			return TempoSensors::ColorEncoding::CE_RGB8;
+			Request->Respond(*Group.Measurement, FTempoMeasurementStatus());
 		}
 	}
+}
+
+// Sizes an image and fills in its header. InOutPixels is where the pixels of its kind are decoded: the
+// storage of the first image prepared. CopyDecodedPixels fills any other, and nearly always there is
+// none.
+void PrepareImage(FTempoImage& Image, const FTextureRead& Read, int32 BytesPerPixel, float TransmissionTime, uint8*& InOutPixels)
+{
+	Image.Width = Read.ImageSize.X;
+	Image.Height = Read.ImageSize.Y;
+	Image.Header = Read.MakeMeasurementHeader(TransmissionTime);
+	uint8* const Data = Image.Allocate(static_cast<int64>(Image.Width) * Image.Height * BytesPerPixel);
+	InOutPixels = InOutPixels ? InOutPixels : Data;
+}
+
+void CopyDecodedPixels(FTempoImage& Image, const uint8* Pixels)
+{
+	if (Image.GetData() != Pixels)
+	{
+		FMemory::Memcpy(Image.GetData(), Pixels, Image.GetNumBytes());
+	}
+}
+
+ETempoColorFormat GetProjectColorFormat()
+{
+	// Tolerate missing settings by falling back to the default encoding, matching the lidar decode
+	// path, so a requester still gets a response.
+	const UTempoSensorsSettings* TempoSensorsSettings = GetDefault<UTempoSensorsSettings>();
+	return TempoSensorsSettings && TempoSensorsSettings->GetColorImageEncoding() == EColorImageEncoding::RGB8
+		? ETempoColorFormat::RGB8 : ETempoColorFormat::BGR8;
+}
 }
 
 // Decode every requested measurement type in a single pass over the pixel image, then respond.
@@ -594,70 +659,50 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 	const int32 Height = TextureRead->ImageSize.Y;
 	const PixelType* const Pixels = TextureRead->Image.GetData();
 
-	TempoSensors::ColorImage ColorImage;
-	TempoSensors::LabelImage LabelImage;
-	TempoSensors::DepthImage DepthImage;
-	TempoSensors::BoundingBoxes BoundingBoxesResponse;
-
-	// Output blobs for each requested type. A null pointer means "not requested", which is what
+	// Output bytes for each requested type. A null pointer means "not requested", which is what
 	// the decode loop below branches on.
-	char* ColorData = nullptr;
-	char* LabelData = nullptr;
-	float* DepthData = nullptr;
+	uint8* ColorData[3] = {};
+	uint8* LabelData = nullptr;
+	uint8* DepthBytes = nullptr;
 	// Built once here and shared by every band; see FCameraDepthDecoder.
 	TUniquePtr<FCameraDepthDecoder> DepthDecoder;
 
-	EColorImageEncoding ColorEncoding = EColorImageEncoding::BGR8;
-
-	if (!ColorRequests.IsEmpty())
-	{
-		ColorImage.set_width_px(Width);
-		ColorImage.set_height_px(Height);
-
-		// Packed 3-bytes-per-pixel blob. Size the proto field once and let the parallel workers
-		// write directly into its contiguous storage.
-		std::string* const ColorOut = ColorImage.mutable_data();
-		ColorOut->resize(static_cast<size_t>(Width) * Height * 3);
-		ColorData = ColorOut->data();
-
-		// Tolerate missing settings by falling back to the default encoding, matching the lidar
-		// decode path, so a client still gets a response.
-		if (const UTempoSensorsSettings* TempoSensorsSettings = GetDefault<UTempoSensorsSettings>())
+	const ETempoColorFormat ProjectColorFormat = GetProjectColorFormat();
+	TArray<TMeasurementGroup<FColorImageRequest>> ColorGroups = GroupRequests(ColorRequests,
+		[ProjectColorFormat](const FColorImageRequest& A, const FColorImageRequest& B)
 		{
-			ColorEncoding = TempoSensorsSettings->GetColorImageEncoding();
-		}
-		ColorImage.set_encoding(ColorEncodingToProto(ColorEncoding));
-		TextureRead->ExtractMeasurementHeader(TransmissionTime, ColorImage.mutable_header());
-	}
-
-	if (!LabelRequests.IsEmpty())
+			return A.Format.Get(ProjectColorFormat) == B.Format.Get(ProjectColorFormat);
+		});
+	for (TMeasurementGroup<FColorImageRequest>& Group : ColorGroups)
 	{
-		LabelImage.set_width_px(Width);
-		LabelImage.set_height_px(Height);
+		const ETempoColorFormat Format = Group.Requests[0]->Format.Get(ProjectColorFormat);
+		Group.Measurement->Format = Format;
+		PrepareImage(*Group.Measurement, *TextureRead, GetTempoColorFormatBytes(Format), TransmissionTime, ColorData[static_cast<int32>(Format)]);
+	}
+	uint8* const Rgb8Data = ColorData[static_cast<int32>(ETempoColorFormat::RGB8)];
+	uint8* const Bgr8Data = ColorData[static_cast<int32>(ETempoColorFormat::BGR8)];
+	uint8* const Bgra8Data = ColorData[static_cast<int32>(ETempoColorFormat::BGRA8)];
 
-		std::string* const LabelOut = LabelImage.mutable_data();
-		LabelOut->resize(static_cast<size_t>(Width) * Height);
-		LabelData = LabelOut->data();
-
-		TextureRead->ExtractMeasurementHeader(TransmissionTime, LabelImage.mutable_header());
+	TArray<TMeasurementGroup<FLabelImageRequest>> LabelGroups = GroupRequests(LabelRequests);
+	for (TMeasurementGroup<FLabelImageRequest>& Group : LabelGroups)
+	{
+		PrepareImage(*Group.Measurement, *TextureRead, 1, TransmissionTime, LabelData);
 	}
 
+	TArray<TMeasurementGroup<FDepthImageRequest>> DepthGroups;
 	if constexpr (PixelType::bSupportsDepth)
 	{
 		if (!DepthRequests.IsEmpty())
 		{
-			DepthImage.set_width_px(Width);
-			DepthImage.set_height_px(Height);
-
-			// depths_m is a packed little-endian float32 blob.
-			std::string* const DepthsOut = DepthImage.mutable_depths_m();
-			DepthsOut->resize(static_cast<size_t>(Width) * Height * sizeof(float));
-			DepthData = reinterpret_cast<float*>(DepthsOut->data());
+			DepthGroups = GroupRequests(DepthRequests);
+			for (TMeasurementGroup<FDepthImageRequest>& Group : DepthGroups)
+			{
+				PrepareImage(*Group.Measurement, *TextureRead, sizeof(float), TransmissionTime, DepthBytes);
+			}
 			DepthDecoder = MakeUnique<FCameraDepthDecoder>(TextureRead->MinDepth, TextureRead->MaxDepth);
-
-			TextureRead->ExtractMeasurementHeader(TransmissionTime, DepthImage.mutable_header());
 		}
 	}
+	float* const DepthData = reinterpret_cast<float*>(DepthBytes);
 
 	const bool bNeedBoundingBoxes = !BoundingBoxRequests.IsEmpty();
 	const int32 NumBands = ComputeRowBands(GDecodeRowBands, Height, Width, GDecodeMinPixelsPerBand);
@@ -669,7 +714,7 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 
 	const FCameraDepthDecoder* const DecodeDepth = DepthDecoder.Get();
 
-	if (ColorData || LabelData || DepthData || bNeedBoundingBoxes)
+	if (Rgb8Data || Bgr8Data || Bgra8Data || LabelData || DepthData || bNeedBoundingBoxes)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraDecodeImage);
 
@@ -684,27 +729,34 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 			{
 				const PixelType* const SrcRow = Pixels + static_cast<int64>(Y) * Width;
 
-				// The encoding branch is hoisted out of the per-pixel body so each inner loop is a
+				// The format branches are hoisted out of the per-pixel body so each inner loop is a
 				// straight-line swizzle the compiler can vectorize.
-				if (ColorData)
+				if (Bgr8Data)
 				{
-					char* const DstRow = ColorData + static_cast<int64>(Y) * Width * 3;
-					if ((ColorEncoding == EColorImageEncoding::BGR8) == PixelType::bColorIsBGR)
+					WriteColorRow<!PixelType::bColorIsBGR>(SrcRow, reinterpret_cast<char*>(Bgr8Data + static_cast<int64>(Y) * Width * 3), Width);
+				}
+				if (Rgb8Data)
+				{
+					WriteColorRow<PixelType::bColorIsBGR>(SrcRow, reinterpret_cast<char*>(Rgb8Data + static_cast<int64>(Y) * Width * 3), Width);
+				}
+				if (Bgra8Data)
+				{
+					uint8* const DstRow = Bgra8Data + static_cast<int64>(Y) * Width * 4;
+					for (int32 X = 0; X < Width; ++X)
 					{
-						WriteColorRow<false>(SrcRow, DstRow, Width);
-					}
-					else
-					{
-						WriteColorRow<true>(SrcRow, DstRow, Width);
+						DstRow[X * 4] = SrcRow[X].B();
+						DstRow[X * 4 + 1] = SrcRow[X].G();
+						DstRow[X * 4 + 2] = SrcRow[X].R();
+						DstRow[X * 4 + 3] = 255;
 					}
 				}
 
 				if (LabelData)
 				{
-					char* const DstRow = LabelData + static_cast<int64>(Y) * Width;
+					uint8* const DstRow = LabelData + static_cast<int64>(Y) * Width;
 					for (int32 X = 0; X < Width; ++X)
 					{
-						DstRow[X] = static_cast<char>(SrcRow[X].Label());
+						DstRow[X] = SrcRow[X].Label();
 					}
 				}
 
@@ -715,7 +767,7 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 						float* const DstRow = DepthData + static_cast<int64>(Y) * Width;
 						for (int32 X = 0; X < Width; ++X)
 						{
-							// The decoder returns centimeters; convert to meters for the wire.
+							// The decoder returns centimeters; depth images are in meters.
 							DstRow[X] = QuantityConverter<CM2M>::Convert((*DecodeDepth)(SrcRow[X].DepthLane()));
 						}
 					}
@@ -736,13 +788,25 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 		});
 	}
 
+	for (TMeasurementGroup<FColorImageRequest>& Group : ColorGroups)
+	{
+		CopyDecodedPixels(*Group.Measurement, ColorData[static_cast<int32>(Group.Measurement->Format)]);
+	}
+	for (TMeasurementGroup<FLabelImageRequest>& Group : LabelGroups)
+	{
+		CopyDecodedPixels(*Group.Measurement, LabelData);
+	}
+	for (TMeasurementGroup<FDepthImageRequest>& Group : DepthGroups)
+	{
+		CopyDecodedPixels(*Group.Measurement, DepthBytes);
+	}
+
+	TArray<TMeasurementGroup<FBoundingBoxesRequest>> BoundingBoxGroups = GroupRequests(BoundingBoxRequests);
 	if (bNeedBoundingBoxes)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraMergeBoundingBoxes);
 
-		BoundingBoxesResponse.set_width_px(Width);
-		BoundingBoxesResponse.set_height_px(Height);
-		TextureRead->ExtractMeasurementHeader(TransmissionTime, BoundingBoxesResponse.mutable_header());
+		TArray<FTempoBoundingBox2D> Boxes;
 
 		FBandBoundingBoxes BoundingBoxes;
 		for (const FBandBoundingBoxes& Band : BandBoxes)
@@ -758,40 +822,36 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 			{
 				continue;
 			}
-			TempoSensors::BoundingBox2D* BBoxProto = BoundingBoxesResponse.add_bounding_boxes();
-			BBoxProto->set_min_x_px(BoundingBoxes.MinX[InstanceId]);
-			BBoxProto->set_min_y_px(BoundingBoxes.MinY[InstanceId]);
-			BBoxProto->set_max_x_px(BoundingBoxes.MaxX[InstanceId]);
-			BBoxProto->set_max_y_px(BoundingBoxes.MaxY[InstanceId]);
-			BBoxProto->set_instance_id(InstanceId);
+			FTempoBoundingBox2D& Box = Boxes.AddDefaulted_GetRef();
+			Box.MinX = BoundingBoxes.MinX[InstanceId];
+			Box.MinY = BoundingBoxes.MinY[InstanceId];
+			Box.MaxX = BoundingBoxes.MaxX[InstanceId];
+			Box.MaxY = BoundingBoxes.MaxY[InstanceId];
+			Box.InstanceId = InstanceId;
 
 			const uint8* SemanticId = TextureRead->InstanceToSemanticMap.Find(InstanceId);
 			if (!SemanticId)
 			{
 				UE_LOG(LogTempoSensors, Warning, TEXT("No semantic ID found for instance ID %d"), InstanceId);
 			}
-			BBoxProto->set_semantic_id(SemanticId ? *SemanticId : 0);
+			Box.SemanticId = SemanticId ? *SemanticId : 0;
+		}
+
+		for (TMeasurementGroup<FBoundingBoxesRequest>& Group : BoundingBoxGroups)
+		{
+			Group.Measurement->Width = Width;
+			Group.Measurement->Height = Height;
+			Group.Measurement->Header = TextureRead->MakeMeasurementHeader(TransmissionTime);
+			Group.Measurement->Boxes = &Group == &BoundingBoxGroups.Last() ? MoveTemp(Boxes) : Boxes;
 		}
 	}
 
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraRespond);
-		for (const FColorImageRequest& Request : ColorRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(ColorImage, grpc::Status_OK);
-		}
-		for (const FLabelImageRequest& Request : LabelRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(LabelImage, grpc::Status_OK);
-		}
-		for (const FDepthImageRequest& Request : DepthRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(DepthImage, grpc::Status_OK);
-		}
-		for (const FBoundingBoxesRequest& Request : BoundingBoxRequests)
-		{
-			Request.ResponseContinuation.ExecuteIfBound(BoundingBoxesResponse, grpc::Status_OK);
-		}
+		AnswerGroups(ColorGroups);
+		AnswerGroups(LabelGroups);
+		AnswerGroups(DepthGroups);
+		AnswerGroups(BoundingBoxGroups);
 	}
 }
 
@@ -1074,10 +1134,10 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 	}
 
 	// Broadcast the encoded video packets, oldest first, to every currently-pending VideoRequest.
-	// The gRPC layer re-queues a fresh request per stream client once its responses are written, so
-	// emptying the pending list is correct. The encoder concatenates an entire access unit into one
-	// packet, so each packet is one capture. More than one can be waiting (a capture can be sent on a
-	// render frame of its own, once its copy completes, and none are taken while no request is pending).
+	// A stream asks again once its responses are written, so emptying the pending list is correct. The
+	// encoder concatenates an entire access unit into one packet, so each packet is one capture. More
+	// than one can be waiting (a capture can be sent on a render frame of its own, once its copy
+	// completes, and none are taken while no request is pending).
 	// They all go now: a decoder needs every frame, and sending one per tick would never catch up while
 	// there is a capture every tick, leaving the stream that much later for good.
 	// Runs on the game thread, as does RequestMeasurement (the only writer of these), so the reads
@@ -1089,22 +1149,23 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 	FTempoCameraVideoEncoder::FError VideoError;
 	if (VideoEncoder.IsValid() && VideoEncoder->TakeError(VideoError) && !PendingVideoRequests.IsEmpty())
 	{
-		grpc::StatusCode Code = grpc::StatusCode::UNAVAILABLE;
+		FTempoMeasurementStatus Status;
+		Status.Error = ETempoMeasurementError::Unavailable;
+		Status.Message = VideoError.Message;
 		switch (VideoError.Kind)
 		{
 		case FTempoCameraVideoEncoder::EErrorKind::UnsupportedCodec:
-			// The request will always fail: a client that retries on UNAVAILABLE would loop.
-			Code = grpc::StatusCode::UNIMPLEMENTED;
+			// The request will always fail: a client that retries when unavailable would loop.
+			Status.Error = ETempoMeasurementError::Unsupported;
 			break;
 		case FTempoCameraVideoEncoder::EErrorKind::NoEncoder:
 			// This machine cannot encode at all, whatever the request.
-			Code = grpc::StatusCode::FAILED_PRECONDITION;
+			Status.Error = ETempoMeasurementError::FailedPrecondition;
 			break;
 		case FTempoCameraVideoEncoder::EErrorKind::InitFailed:
 			// The encoder may initialise later (a hardware session freed), or with other settings.
 			break;
 		}
-		const grpc::Status Status(Code, TCHAR_TO_UTF8(*VideoError.Message));
 		TArray<FVideoRequest> Failed;
 		{
 			FScopeLock VideoStateLock(&VideoStateMutex);
@@ -1127,7 +1188,7 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 		}
 		for (const FVideoRequest& Req : Failed)
 		{
-			Req.ResponseContinuation.ExecuteIfBound(TempoSensors::VideoFrame(), Status);
+			Req.Respond(*Req.MakeMeasurement(), Status);
 		}
 	}
 
@@ -1147,27 +1208,25 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 			}
 
 			const double TransmissionTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
-			for (const FTempoEncodedVideoPacket& Packet : Packets)
+			for (FTempoEncodedVideoPacket& Packet : Packets)
 			{
-				TempoSensors::VideoFrame Frame;
-				Frame.set_width(Packet.Width);
-				Frame.set_height(Packet.Height);
-				Frame.set_codec(TempoSensors::VideoCodec::H264);
-				Frame.set_key_frame(Packet.bIsKeyframe);
-				if (!Packet.Data.IsEmpty())
+				TArray<TMeasurementGroup<FVideoRequest>> VideoGroups = GroupRequests(Requests);
+				for (TMeasurementGroup<FVideoRequest>& Group : VideoGroups)
 				{
-					Frame.mutable_data()->assign(reinterpret_cast<const char*>(Packet.Data.GetData()), Packet.Data.Num());
+					FTempoVideoFrame& Frame = *Group.Measurement;
+					Frame.Width = Packet.Width;
+					Frame.Height = Packet.Height;
+					Frame.Codec = ETempoVideoCodec::H264;
+					Frame.bIsKeyframe = Packet.bIsKeyframe;
+					// Nearly always there is one group, and nothing to copy.
+					Frame.Data = &Group == &VideoGroups.Last() ? MoveTemp(Packet.Data) : Packet.Data;
+					// No owner or transform: the packet does not carry its capture's.
+					Frame.Header.SequenceId = Packet.SequenceId;
+					Frame.Header.CaptureTime = Packet.CaptureTime;
+					Frame.Header.TransmissionTime = TransmissionTime;
+					Frame.Header.SensorName = GetSensorName();
 				}
-				TempoSensors::MeasurementHeader* Header = Frame.mutable_header();
-				Header->set_sequence_id(Packet.SequenceId);
-				Header->set_capture_time_s(Packet.CaptureTime);
-				Header->set_transmission_time_s(TransmissionTime);
-				Header->set_sensor(TCHAR_TO_UTF8(*GetSensorName()));
-
-				for (const FVideoRequest& Req : Requests)
-				{
-					Req.ResponseContinuation.ExecuteIfBound(Frame, grpc::Status_OK);
-				}
+				AnswerGroups(VideoGroups);
 			}
 		}
 	}
@@ -1216,27 +1275,30 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 	return Future;
 }
 
-void UTempoCamera::RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation)
+void UTempoCamera::RequestMeasurement(FColorImageRequest Request)
 {
 	FScopeLock RequestsLock(&RequestsMutex);
-	PendingColorImageRequests.Add({ Request, ResponseContinuation, GetMinSequenceId_Locked(ResponseContinuation.GetHandle()) });
+	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
+	PendingColorImageRequests.Add(MoveTemp(Request));
 	LastColorRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
 }
 
-void UTempoCamera::RequestMeasurement(const TempoSensors::LabelImageRequest& Request, const TResponseDelegate<TempoSensors::LabelImage>& ResponseContinuation)
+void UTempoCamera::RequestMeasurement(FLabelImageRequest Request)
 {
 	FScopeLock RequestsLock(&RequestsMutex);
-	PendingLabelImageRequests.Add({ Request, ResponseContinuation, GetMinSequenceId_Locked(ResponseContinuation.GetHandle()) });
+	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
+	PendingLabelImageRequests.Add(MoveTemp(Request));
 	LastLabelRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
 }
 
-void UTempoCamera::RequestMeasurement(const TempoSensors::DepthImageRequest& Request, const TResponseDelegate<TempoSensors::DepthImage>& ResponseContinuation)
+void UTempoCamera::RequestMeasurement(FDepthImageRequest Request)
 {
 	{
 		FScopeLock RequestsLock(&RequestsMutex);
-		PendingDepthImageRequests.Add({ Request, ResponseContinuation, GetMinSequenceId_Locked(ResponseContinuation.GetHandle()) });
+		Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
+		PendingDepthImageRequests.Add(MoveTemp(Request));
 		bRequestedSinceCapture = true;
 	}
 
@@ -1251,15 +1313,16 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::DepthImageRequest& Req
 	SetDepthEnabled(true);
 }
 
-void UTempoCamera::RequestMeasurement(const TempoSensors::BoundingBoxesRequest& Request, const TResponseDelegate<TempoSensors::BoundingBoxes>& ResponseContinuation)
+void UTempoCamera::RequestMeasurement(FBoundingBoxesRequest Request)
 {
 	FScopeLock RequestsLock(&RequestsMutex);
-	PendingBoundingBoxesRequests.Add({ Request, ResponseContinuation, GetMinSequenceId_Locked(ResponseContinuation.GetHandle()) });
+	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
+	PendingBoundingBoxesRequests.Add(MoveTemp(Request));
 	LastLabelRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
 }
 
-void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request, const TResponseDelegate<TempoSensors::VideoFrame>& ResponseContinuation)
+void UTempoCamera::RequestMeasurement(FVideoRequest Request)
 {
 	// Add the request and lazily create the encoder under the lock: OnRenderCompleted reads both
 	// PendingVideoRequests and the VideoEncoder pointer on the render thread, so publishing them
@@ -1275,13 +1338,39 @@ void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request,
 		// Its generation is taken under the lock that publishes it, so the render thread sees each
 		// pending request with its generation. A new request may try an encoder that failed to open
 		// again: once, not every frame.
-		PendingVideoRequests.Add({ Request, ResponseContinuation, VideoEncoder->OnRequest() });
+		Request.EncoderGeneration = VideoEncoder->OnRequest();
+		PendingVideoRequests.Add(MoveTemp(Request));
 	}
 	bVideoEncoderConfigured = false;
 	{
 		FScopeLock RequestsLock(&RequestsMutex);
 		LastColorRequestFrame = GFrameCounter;
 	}
+}
+
+void UTempoCamera::RequestMeasurement(const TempoSensors::ColorImageRequest& Request, const TResponseDelegate<TempoSensors::ColorImage>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
+}
+
+void UTempoCamera::RequestMeasurement(const TempoSensors::LabelImageRequest& Request, const TResponseDelegate<TempoSensors::LabelImage>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
+}
+
+void UTempoCamera::RequestMeasurement(const TempoSensors::DepthImageRequest& Request, const TResponseDelegate<TempoSensors::DepthImage>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
+}
+
+void UTempoCamera::RequestMeasurement(const TempoSensors::BoundingBoxesRequest& Request, const TResponseDelegate<TempoSensors::BoundingBoxes>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
+}
+
+void UTempoCamera::RequestMeasurement(const TempoSensors::VideoRequest& Request, const TResponseDelegate<TempoSensors::VideoFrame>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
 }
 
 FTempoCameraIntrinsics UTempoCamera::GetIntrinsics() const
@@ -1375,10 +1464,10 @@ void UTempoCamera::OnRenderCompleted()
 	Config.Width = static_cast<uint32>(RT->SizeX);
 	Config.Height = static_cast<uint32>(RT->SizeY);
 	Config.TargetFramerate = static_cast<uint32>(FMath::Max(1.0f, GetRate()));
-	Config.Codec = CapturedVideo.Request.codec();
-	Config.BitrateKbps = CapturedVideo.Request.bitrate_kbps();
-	Config.KeyframeInterval = CapturedVideo.Request.keyframe_interval();
-	Config.H264Profile = CapturedVideo.Request.profile();
+	Config.Codec = CapturedVideo.Settings.Codec;
+	Config.BitrateKbps = CapturedVideo.Settings.BitrateKbps;
+	Config.KeyframeInterval = CapturedVideo.Settings.KeyframeInterval;
+	Config.H264Profile = CapturedVideo.Settings.H264Profile;
 	if (!EncoderPtr->Configure(Config, CapturedVideo.EncoderGeneration))
 	{
 		// Left for a request still waiting, whose settings or attempt may be another.

@@ -24,7 +24,7 @@ namespace
 
 	// One beam, half a pixel off the center of a 3x3 tile, over the scene depths DepthAt gives for the
 	// pixel looking along (1, Y, Z).
-	bool DecodeOneBeam(TFunctionRef<double(double Y, double Z)> DepthAt, const FVector& Beam, TempoSensors::LidarScanSegment& Segment)
+	bool DecodeOneBeam(TFunctionRef<double(double Y, double Z)> DepthAt, const FVector& Beam, FTempoLidarSegment& Segment)
 	{
 		TArray<FTempoLidarBeamSample> Samples;
 		FTempoLidarBeamSample& Sample = Samples.AddDefaulted_GetRef();
@@ -49,15 +49,12 @@ namespace
 		return Read.Decode(0.0f, Segment);
 	}
 
-	float FloatOf(const std::string& Bytes)
+	float FloatOf(const FTempoLidarSegment& Segment, ETempoLidarField Field)
 	{
-		float Value = -1.0f;
-		if (Bytes.size() == sizeof(Value))
-		{
-			FMemory::Memcpy(&Value, Bytes.data(), sizeof(Value));
-		}
-		return Value;
+		const float* const Value = Segment.Get<float>(Field);
+		return Value ? *Value : -1.0f;
 	}
+
 }
 
 // A beam between pixel centers gets the range and the angle of the surface its neighbors' depths make,
@@ -75,15 +72,15 @@ bool FTempoLidarDepthOnlySurfaceTest::RunTest(const FString& Parameters)
 		const auto DepthAt = [Slope](double Y, double) { return 5000.0 / (1.0 - Slope * Y); };
 
 		const FString What = FString::Printf(TEXT("incidence %.0f"), IncidenceDeg);
-		TempoSensors::LidarScanSegment Segment;
+		FTempoLidarSegment Segment;
 		if (!TestTrue(*FString::Printf(TEXT("%s: decoded"), *What), DecodeOneBeam(DepthAt, Beam, Segment)))
 		{
 			return false;
 		}
 		const double ExpectedM = DepthAt(Beam.Y, Beam.Z) * Beam.Size() / 100.0;
-		TestNearlyEqual(*FString::Printf(TEXT("%s: range"), *What), static_cast<double>(FloatOf(Segment.distances_m())), ExpectedM, 1e-4);
+		TestNearlyEqual(*FString::Printf(TEXT("%s: range"), *What), static_cast<double>(FloatOf(Segment, ETempoLidarField::Distances)), ExpectedM, 1e-4);
 
-		const float Intensity = FloatOf(Segment.intensities());
+		const float Intensity = FloatOf(Segment, ETempoLidarField::Intensities);
 		if (IncidenceDeg == 0.0)
 		{
 			FacingIntensity = Intensity;
@@ -95,8 +92,8 @@ bool FTempoLidarDepthOnlySurfaceTest::RunTest(const FString& Parameters)
 				static_cast<float>(FMath::Cos(FMath::DegreesToRadians(IncidenceDeg))), 0.02f);
 		}
 
-		TestTrue(*FString::Printf(TEXT("%s: no reflectivity"), *What), Segment.reflectivities() == std::string(1, '\0'));
-		TestTrue(*FString::Printf(TEXT("%s: no label"), *What), Segment.labels() == std::string(4, '\0'));
+		TestTrue(*FString::Printf(TEXT("%s: no reflectivity"), *What), Segment.Get<uint8>(ETempoLidarField::Reflectivities) && *Segment.Get<uint8>(ETempoLidarField::Reflectivities) == 0);
+		TestTrue(*FString::Printf(TEXT("%s: no label"), *What), Segment.Get<uint32>(ETempoLidarField::Labels) && *Segment.Get<uint32>(ETempoLidarField::Labels) == 0);
 	}
 	return true;
 }
@@ -106,9 +103,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoLidarDepthOnlySkyTest,
 	"Tempo.Sensors.LidarDepthOnly.SkyHasNoReturn", TempoLidarDepthOnlyTestFlags)
 bool FTempoLidarDepthOnlySkyTest::RunTest(const FString& Parameters)
 {
-	TempoSensors::LidarScanSegment Segment;
+	FTempoLidarSegment Segment;
 	TestTrue(TEXT("decoded"), DecodeOneBeam([](double, double) { return 1e8; }, FVector::ForwardVector, Segment));
-	TestEqual(TEXT("no return"), FloatOf(Segment.distances_m()), 0.0f);
+	TestEqual(TEXT("no return"), FloatOf(Segment, ETempoLidarField::Distances), 0.0f);
 	return true;
 }
 

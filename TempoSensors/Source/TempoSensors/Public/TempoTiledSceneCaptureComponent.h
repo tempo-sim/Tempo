@@ -53,11 +53,10 @@ public:
 	// caller that renders the capture itself.
 	bool ConsumePendingCapture();
 
-protected:
-	// The capture timer marks a capture pending, for ExecutePendingCapture to run once the frame's
-	// transforms are final.
-	virtual void OnCaptureTimer() override;
+	// Marks a capture pending, for ExecutePendingCapture to run once the frame's transforms are final.
+	virtual void TriggerCapture() override;
 
+protected:
 	// Runs common guard checks; sets bNeedsCapture if all pass. Subclasses should not override this —
 	// override RenderCapture instead.
 	virtual void MaybeMarkPendingCapture();

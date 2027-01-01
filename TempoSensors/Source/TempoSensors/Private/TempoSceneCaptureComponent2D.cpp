@@ -5,8 +5,6 @@
 #include "TempoSensors.h"
 #include "TempoSensorsSettings.h"
 
-#include "TempoSensors/Common.pb.h"
-
 #include "TempoCoreSettings.h"
 #include "TempoCoreUtils.h"
 #include "TempoWorldSettings.h"
@@ -148,26 +146,16 @@ void FTextureRead::CopyStagingSurface(FRHICommandListImmediate& RHICmdList, FRHI
 	}
 }
 
-void FTextureRead::ExtractMeasurementHeader(float TransmissionTime, TempoSensors::MeasurementHeader* MeasurementHeaderOut) const
+FTempoMeasurementHeader FTextureRead::MakeMeasurementHeader(double TransmissionTime) const
 {
-	MeasurementHeaderOut->set_sequence_id(SequenceId);
-	MeasurementHeaderOut->set_capture_time_s(CaptureTime);
-	MeasurementHeaderOut->set_transmission_time_s(TransmissionTime);
-	MeasurementHeaderOut->set_owner(TCHAR_TO_UTF8(*OwnerName));
-	MeasurementHeaderOut->set_sensor(TCHAR_TO_UTF8(*SensorName));
-	const FVector SensorLocation = QuantityConverter<CM2M, L2R>::Convert(SensorTransform.GetLocation());
-	const FRotator SensorRotation = QuantityConverter<Deg2Rad, L2R>::Convert(SensorTransform.Rotator());
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_location()->set_x(SensorLocation.X);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_location()->set_y(SensorLocation.Y);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_location()->set_z(SensorLocation.Z);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_rotation()->set_p(SensorRotation.Pitch);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_rotation()->set_r(SensorRotation.Roll);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_rotation()->set_y(SensorRotation.Yaw);
-	// Unitless, so unconverted.
-	const FVector SensorScale = SensorTransform.GetScale3D();
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_scale()->set_x(SensorScale.X);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_scale()->set_y(SensorScale.Y);
-	MeasurementHeaderOut->mutable_capture_transform()->mutable_scale()->set_z(SensorScale.Z);
+	FTempoMeasurementHeader Header;
+	Header.SequenceId = SequenceId;
+	Header.CaptureTime = CaptureTime;
+	Header.TransmissionTime = TransmissionTime;
+	Header.OwnerName = OwnerName;
+	Header.SensorName = SensorName;
+	Header.SensorTransform = SensorTransform;
+	return Header;
 }
 
 UTempoSceneCaptureComponent2D::UTempoSceneCaptureComponent2D()
@@ -840,7 +828,7 @@ void UTempoSceneCaptureComponent2D::RestartCaptureTimer()
 
 void UTempoSceneCaptureComponent2D::OnCaptureTimerFired()
 {
-	OnCaptureTimer();
+	TriggerCapture();
 
 	UWorld* World = GetWorld();
 	if ((World->IsGameWorld() && GetDefault<UTempoCoreSettings>()->GetTimeMode() == ETimeMode::FixedStep)
@@ -850,7 +838,7 @@ void UTempoSceneCaptureComponent2D::OnCaptureTimerFired()
 	}
 }
 
-void UTempoSceneCaptureComponent2D::OnCaptureTimer()
+void UTempoSceneCaptureComponent2D::TriggerCapture()
 {
 	if (!HasPendingRequests())
 	{

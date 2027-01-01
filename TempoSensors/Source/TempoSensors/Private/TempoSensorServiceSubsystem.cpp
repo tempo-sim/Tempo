@@ -208,6 +208,24 @@ void UTempoSensorServiceSubsystem::OnWorldTickEnd(UWorld* World, ELevelTick Tick
 		return;
 	}
 
+	SubmitCaptures(World);
+
+	OnCapturesSubmitted.Broadcast();
+}
+
+void UTempoSensorServiceSubsystem::FlushMeasurements()
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(TempoSensorsFlushMeasurements);
+	ForEachActiveSensor([](const ITempoSensorInterface* Sensor)
+	{
+		Sensor->BlockUntilMeasurementsReady();
+	});
+	WaitForDecodesInFlight();
+	SendCompletedMeasurements();
+}
+
+void UTempoSensorServiceSubsystem::SubmitCaptures(UWorld* World)
+{
 	// Flush all pending component transform updates to the render thread before rendering any sensor.
 	// This is the last point in UWorld::Tick where all actor ticks (including TG_LastDemotable and
 	// networking) have completed, so transforms are fully settled and velocity vectors will be correct.

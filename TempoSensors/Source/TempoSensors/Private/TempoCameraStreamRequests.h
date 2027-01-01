@@ -6,8 +6,8 @@
 #include "Delegates/IDelegateInstance.h"
 
 // Which capture may answer a camera's image request (see UTempoCamera::StreamLastSequenceIds). A
-// stream is its response delegate: a requester that wants to be one stream across requests passes
-// the same delegate, or a copy of it, each time.
+// stream is a request's Stream handle: a requester that wants to be one stream across requests passes
+// the same handle each time. A request without one is a new stream every time, and is not remembered.
 namespace TempoCameraStreamRequests
 {
 	// The oldest capture that may answer a request arriving now on Stream. A stream already being
@@ -32,7 +32,10 @@ namespace TempoCameraStreamRequests
 		{
 			if (Pending[Index].MinSequenceId <= ReadSequenceId)
 			{
-				StreamLastSequenceIds.Add(Pending[Index].ResponseContinuation.GetHandle(), ReadSequenceId);
+				if (Pending[Index].Stream.IsValid())
+				{
+					StreamLastSequenceIds.Add(Pending[Index].Stream, ReadSequenceId);
+				}
 				Taken.Add(MoveTemp(Pending[Index]));
 				Pending.RemoveAt(Index, EAllowShrinking::No);
 			}

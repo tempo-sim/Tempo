@@ -122,6 +122,18 @@ Console variables, not Project Settings: set them under `[SystemSettings]` in
 |---|---|---|---|
 | `MaxThroughRoadAngleDegrees` | `float` | `15.0` | Maximum angle between roads entering an intersection before they are rejected as potential "through" roads. |
 
+## Tempo Carla Bridge
+
+`[/Script/TempoCarlaBridge.TempoCarlaBridgeSettings]`
+
+| Setting | Type | Default | What it does |
+|---|---|---|---|
+| `bReplaceCarlaSensors` | `bool` | `false` | Whether CARLA's `sensor.camera.rgb`, `sensor.camera.depth` and `sensor.lidar.ray_cast` spawn [Tempo's sensors](../plugins/tempo-carla-bridge.md). Read as a map loads. Also `-TempoCarlaReplaceSensors` on the command line. |
+| `bUseCarlaPostProcess` | `bool` | `true` | Whether cameras take the CARLA sensor's exposure, tone and other post-process settings rather than Tempo's. |
+| `bUseCarlaIntensity` | `bool` | `true` | Whether lidar intensity is CARLA's, from distance alone, or Tempo's, which also depends on the angle of incidence. |
+| `bSimulateLidarParticipatingMedia` | `bool` | `true` | Whether fog, dust and smoke affect the lidar. Off, and with CARLA's intensity, the lidar can render depth alone, which costs less. |
+| `LidarBeamDivergence` | `float` | `0.35` | Width of a lidar beam in degrees, which sets the resolution the lidar renders at. |
+
 ## Tempo ROS
 
 `[/Script/TempoROS.TempoROSSettings]`

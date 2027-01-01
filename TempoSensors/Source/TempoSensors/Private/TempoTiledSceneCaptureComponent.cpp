@@ -138,7 +138,7 @@ void UTempoTiledSceneCaptureComponent::TickComponent(float DeltaTime, ELevelTick
 	TryApplyPendingReconfigure();
 }
 
-void UTempoTiledSceneCaptureComponent::OnCaptureTimer()
+void UTempoTiledSceneCaptureComponent::TriggerCapture()
 {
 	MaybeMarkPendingCapture();
 }

@@ -10,12 +10,11 @@
 #include "TempoCoreUtils.h"
 #include "TempoCustomDepthSkipViewExtension.h"
 #include "TempoLidarParticipatingMediaViewExtension.h"
+#include "TempoLidarRequests.h"
 #include "TempoMotionVectorRewarpViewExtension.h"
 #include "TempoMultiViewCapture.h"
 
-#include "TempoSensors/Common.pb.h"
-#include "TempoSensors/Lidar.pb.h"
-
+#include "TempoSensorsProtoMeasurements.h"
 #include "TempoSensorsSettings.h"
 #include "TempoSensorsTypes.h"
 #include "TempoSensorsUtils.h"
@@ -26,6 +25,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Math/PerspectiveMatrix.h"
+#include "Misc/ScopeLock.h"
 #include "RenderingThread.h"
 #include "SceneViewExtension.h"
 #include "TextureResource.h"
@@ -62,7 +62,7 @@ namespace
 	{
 		for (const FLidarScanRequest& Req : Requests)
 		{
-			if (Req.Request.include_color())
+			if (Req.bIncludeColor)
 			{
 				return true;
 			}
@@ -75,14 +75,9 @@ namespace
 		TEXT("Whether a lidar whose clients read neither labels nor reflectivities stops rendering after the depth pass."),
 		ECVF_Default);
 
-	bool NeedsMaterials(const FLidarScanRequest& Req)
-	{
-		return !Req.Request.exclude_reflectivities() || !Req.Request.exclude_labels() || Req.Request.include_color();
-	}
-
 	bool AnyNeedsMaterials(const TArray<FLidarScanRequest>& Requests)
 	{
-		return Requests.ContainsByPredicate(&NeedsMaterials);
+		return Requests.ContainsByPredicate(&TempoLidarRequests::NeedsMaterials);
 	}
 
 	// Calls Visitor with the shared read as its own type.
@@ -106,7 +101,7 @@ namespace
 	{
 		for (const FLidarScanRequest& Req : Requests)
 		{
-			if (!Req.Request.exclude_labels())
+			if (!Req.bExcludeLabels)
 			{
 				return true;
 			}
@@ -757,7 +752,7 @@ bool UTempoLidar::HaveLastAnsweredStreamsAsked_Locked() const
 {
 	for (const FDelegateHandle& Stream : LastAnsweredStreams)
 	{
-		if (!PendingRequests.ContainsByPredicate([&Stream](const FLidarScanRequest& Pending) { return Pending.ResponseContinuation.GetHandle() == Stream; }))
+		if (!PendingRequests.ContainsByPredicate([&Stream](const FLidarScanRequest& Pending) { return Pending.Stream == Stream; }))
 		{
 			return false;
 		}
@@ -765,7 +760,7 @@ bool UTempoLidar::HaveLastAnsweredStreamsAsked_Locked() const
 	return true;
 }
 
-void UTempoLidar::RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation)
+void UTempoLidar::RequestMeasurement(FLidarScanRequest Request)
 {
 	FScopeLock RequestsLock(&RequestsMutex);
 	// A stream's handler is re-invoked when its write queue drains, which can happen while a decode
@@ -773,17 +768,26 @@ void UTempoLidar::RequestMeasurement(const TempoSensors::LidarScanRequest& Reque
 	// time for the same request. One entry per stream, or the next sweep would go to it twice.
 	for (const FLidarScanRequest& Pending : PendingRequests)
 	{
-		if (Pending.ResponseContinuation.GetHandle() == ResponseContinuation.GetHandle())
+		if (Request.Stream.IsValid() && Pending.Stream == Request.Stream)
 		{
 			return;
 		}
 	}
-	PendingRequests.Add({ Request, ResponseContinuation});
 	bRequestedSinceCapture = true;
-	if (!Request.exclude_labels())
+	if (!Request.Stream.IsValid())
+	{
+		Request.MinSequenceId = SequenceId;
+	}
+	if (!Request.bExcludeLabels)
 	{
 		LastLabelRequestFrame = GFrameCounter;
 	}
+	PendingRequests.Add(MoveTemp(Request));
+}
+
+void UTempoLidar::RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation)
+{
+	RequestMeasurement(TempoSensorsProto::MakeMeasurementRequest(Request, ResponseContinuation));
 }
 
 void SelectLidarReturns(ETempoLidarReturnMode Mode, const FTempoLidarEcho& Surface, const FTempoLidarEcho& Medium,
@@ -957,10 +961,10 @@ ETempoLidarSurfaceFit EstimateLidarSurfaceNormal(const FVector& Center, const FV
 namespace
 {
 	// Decoder body shared by FLidarPixel and FLidarPixelWithColor specializations. The color branch
-	// is constexpr-guarded: the no-color path emits identical proto bytes as before this change.
+	// is constexpr-guarded: the no-color path does no work for it.
 	template <typename PixelType>
 	bool DecodeLidarRead(const TLidarTextureReadBase<PixelType>& Read, float TransmissionTime,
-		TempoSensors::LidarScanSegment& ScanSegmentOut)
+		FTempoLidarSegment& SegmentOut)
 	{
 		const int32 NumReturns = Read.HorizontalBeams * Read.VerticalBeams;
 
@@ -973,50 +977,32 @@ namespace
 			return false;
 		}
 
-		// Pre-size the packed repeated-scalar output fields so parallel workers can write
-		// directly into their contiguous backing storage — no intermediate per-return objects.
-		// Azimuths/elevations are per-return to leave room for non-gridded beam patterns.
-		// Packed little-endian scalar blobs (float32 for distances/intensities/azimuths/elevations,
-		// uint32 for labels). Size each byte buffer once and write directly into its contiguous storage,
-		// mirroring the reflectivities/colors path below so workers never touch repeated-field internals.
-		std::string* const DistancesOut = ScanSegmentOut.mutable_distances_m();
-		DistancesOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-		float* const DistancesData = reinterpret_cast<float*>(DistancesOut->data());
-		std::string* const IntensitiesOut = ScanSegmentOut.mutable_intensities();
-		IntensitiesOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-		float* const IntensitiesData = reinterpret_cast<float*>(IntensitiesOut->data());
-		std::string* const LabelsOut = ScanSegmentOut.mutable_labels();
-		LabelsOut->resize(static_cast<size_t>(NumReturns) * sizeof(uint32_t));
-		uint32_t* const LabelsData = reinterpret_cast<uint32_t*>(LabelsOut->data());
-		std::string* const AzimuthsOut = ScanSegmentOut.mutable_azimuths_rad();
-		AzimuthsOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-		float* const AzimuthsData = reinterpret_cast<float*>(AzimuthsOut->data());
-		std::string* const ElevationsOut = ScanSegmentOut.mutable_elevations_rad();
-		ElevationsOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-		float* const ElevationsData = reinterpret_cast<float*>(ElevationsOut->data());
+		// Size each output array once, for the parallel workers to write directly into: no intermediate
+		// per-return objects. Azimuths and elevations are per return to leave room for non-gridded
+		// beam patterns.
+		float* const DistancesData = SegmentOut.Allocate<float>(ETempoLidarField::Distances, NumReturns);
+		float* const IntensitiesData = SegmentOut.Allocate<float>(ETempoLidarField::Intensities, NumReturns);
+		uint32* const LabelsData = SegmentOut.Allocate<uint32>(ETempoLidarField::Labels, NumReturns);
+		float* const AzimuthsData = SegmentOut.Allocate<float>(ETempoLidarField::Azimuths, NumReturns);
+		float* const ElevationsData = SegmentOut.Allocate<float>(ETempoLidarField::Elevations, NumReturns);
 
-		// Reflectivity blob: 1 byte per return, populated in both color and no-color modes. Same
-		// H-outer/V-inner layout as the scalar fields above (index h * VerticalBeams + v).
-		ScanSegmentOut.mutable_reflectivities()->assign(static_cast<size_t>(NumReturns), '\0');
-		char* const ReflectivitiesData = ScanSegmentOut.mutable_reflectivities()->data();
+		// One byte per return, in both color and no-color modes. Same H-outer/V-inner layout as the
+		// arrays above (index h * VerticalBeams + v).
+		uint8* const ReflectivitiesData = SegmentOut.Allocate<uint8>(ETempoLidarField::Reflectivities, NumReturns);
 
-		// Color blob (only allocated for the color variant). Packed 3 bytes per return, indexed
+		// Color (only allocated for the color variant). Packed 3 bytes per return, indexed
 		// 3 * (h * VerticalBeams + v), with byte order set by the project's color image encoding.
-		char* ColorsData = nullptr;
-		EColorImageEncoding ColorEncoding = EColorImageEncoding::BGR8;
+		uint8* ColorsData = nullptr;
+		ETempoColorFormat ColorFormat = ETempoColorFormat::BGR8;
 		if constexpr (std::is_same_v<PixelType, FLidarPixelWithColor>)
 		{
-			std::string* ColorsOut = ScanSegmentOut.mutable_colors();
-			ColorsOut->assign(static_cast<size_t>(NumReturns * 3), '\0');
-			ColorsData = ColorsOut->data();
+			ColorsData = SegmentOut.Allocate<uint8>(ETempoLidarField::Colors, NumReturns * 3);
 			const UTempoSensorsSettings* TempoSensorsSettings = GetDefault<UTempoSensorsSettings>();
-			if (TempoSensorsSettings)
+			if (TempoSensorsSettings && TempoSensorsSettings->GetColorImageEncoding() != EColorImageEncoding::BGR8)
 			{
-				ColorEncoding = TempoSensorsSettings->GetColorImageEncoding();
+				ColorFormat = ETempoColorFormat::RGB8;
 			}
-			ScanSegmentOut.set_color_encoding(ColorEncoding == EColorImageEncoding::BGR8
-				? TempoSensors::ColorEncoding::CE_BGR8
-				: TempoSensors::ColorEncoding::CE_RGB8);
+			SegmentOut.ColorFormat = ColorFormat;
 		}
 
 		// Participating media: per-pixel results next to the pixel, when they were simulated for
@@ -1032,21 +1018,14 @@ namespace
 		// no colors: both echoes of a beam come from the same pixel, so they would repeat the first's.
 		float* SecondDistancesData = nullptr;
 		float* SecondIntensitiesData = nullptr;
-		uint32_t* SecondLabelsData = nullptr;
-		char* SecondReflectivitiesData = nullptr;
+		uint32* SecondLabelsData = nullptr;
+		uint8* SecondReflectivitiesData = nullptr;
 		if (bDual)
 		{
-			ScanSegmentOut.mutable_second_reflectivities()->assign(static_cast<size_t>(NumReturns), '\0');
-			SecondReflectivitiesData = ScanSegmentOut.mutable_second_reflectivities()->data();
-			std::string* const SecondDistancesOut = ScanSegmentOut.mutable_second_distances_m();
-			SecondDistancesOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-			SecondDistancesData = reinterpret_cast<float*>(SecondDistancesOut->data());
-			std::string* const SecondIntensitiesOut = ScanSegmentOut.mutable_second_intensities();
-			SecondIntensitiesOut->resize(static_cast<size_t>(NumReturns) * sizeof(float));
-			SecondIntensitiesData = reinterpret_cast<float*>(SecondIntensitiesOut->data());
-			std::string* const SecondLabelsOut = ScanSegmentOut.mutable_second_labels();
-			SecondLabelsOut->resize(static_cast<size_t>(NumReturns) * sizeof(uint32_t));
-			SecondLabelsData = reinterpret_cast<uint32_t*>(SecondLabelsOut->data());
+			SecondDistancesData = SegmentOut.Allocate<float>(ETempoLidarField::SecondDistances, NumReturns);
+			SecondIntensitiesData = SegmentOut.Allocate<float>(ETempoLidarField::SecondIntensities, NumReturns);
+			SecondLabelsData = SegmentOut.Allocate<uint32>(ETempoLidarField::SecondLabels, NumReturns);
+			SecondReflectivitiesData = SegmentOut.Allocate<uint8>(ETempoLidarField::SecondReflectivities, NumReturns);
 		}
 
 		// Per-scan constants for the loop below. The incidence test compares cosines, which is the
@@ -1071,7 +1050,7 @@ namespace
 		// of every output array, so threads never share cache lines.
 		ParallelFor(Read.HorizontalBeams, [&Read, BeamSamples, CosMaxAngleOfIncidence, SinMaxAngleOfIncidence, MaxDistanceWithMargin,
 			ColumnRayStep, RowRayStep, ImageWidth, ImageHeight, InverseCaptureRotation, InverseCaptureScale,
-			DistancesData, IntensitiesData, LabelsData, AzimuthsData, ElevationsData, ReflectivitiesData, ColorsData, ColorEncoding,
+			DistancesData, IntensitiesData, LabelsData, AzimuthsData, ElevationsData, ReflectivitiesData, ColorsData, ColorFormat,
 			MediaPixels, ReturnMode, bDual, MinDetectableIntensity, bRangeNoise,
 			SecondDistancesData, SecondIntensitiesData, SecondLabelsData, SecondReflectivitiesData](int32 HorizontalBeam)
 		{
@@ -1221,12 +1200,12 @@ namespace
 				// reflectivity of its return or its albedo estimate (bMediaReflectivityFromReturn).
 				// For a non-return (Distance == 0) the label and reflectivity are meaningless but
 				// harmless, mirroring how colors are written unconditionally.
-				auto WriteEcho = [&](const FTempoLidarEcho& Echo, float* Distances, float* Intensities, uint32_t* Labels, char* Reflectivities)
+				auto WriteEcho = [&](const FTempoLidarEcho& Echo, float* Distances, float* Intensities, uint32* Labels, uint8* Reflectivities)
 				{
 					Distances[Idx] = Echo.bValid ? QuantityConverter<CM2M>::Convert(Echo.Distance) : 0.0f;
 					Intensities[Idx] = Echo.bValid ? Echo.Intensity : 0.0f;
 					Labels[Idx] = Echo.bValid ? Echo.Label : Pixel.Label();
-					Reflectivities[Idx] = static_cast<char>(Echo.bValid ? Echo.ReflectivityByte : Pixel.ReflectivityByte());
+					Reflectivities[Idx] = static_cast<uint8>(Echo.bValid ? Echo.ReflectivityByte : Pixel.ReflectivityByte());
 				};
 				WriteEcho(Primary, DistancesData, IntensitiesData, LabelsData, ReflectivitiesData);
 				if (bDual)
@@ -1237,99 +1216,64 @@ namespace
 				// The color, for either echo, is what the pixel rendered.
 				if constexpr (std::is_same_v<PixelType, FLidarPixelWithColor>)
 				{
-					char* const ColorOut = ColorsData + Idx * 3;
-					if (ColorEncoding == EColorImageEncoding::BGR8)
+					uint8* const ColorOut = ColorsData + Idx * 3;
+					if (ColorFormat == ETempoColorFormat::BGR8)
 					{
-						ColorOut[0] = static_cast<char>(Pixel.B());
-						ColorOut[1] = static_cast<char>(Pixel.G());
-						ColorOut[2] = static_cast<char>(Pixel.R());
+						ColorOut[0] = Pixel.B();
+						ColorOut[1] = Pixel.G();
+						ColorOut[2] = Pixel.R();
 					}
 					else
 					{
-						ColorOut[0] = static_cast<char>(Pixel.R());
-						ColorOut[1] = static_cast<char>(Pixel.G());
-						ColorOut[2] = static_cast<char>(Pixel.B());
+						ColorOut[0] = Pixel.R();
+						ColorOut[1] = Pixel.G();
+						ColorOut[2] = Pixel.B();
 					}
 				}
 			}
 		});
 
-		switch (ReturnMode)
-		{
-		case ETempoLidarReturnMode::First:
-			ScanSegmentOut.set_return_mode(TempoSensors::LidarReturnMode::LRM_FIRST);
-			break;
-		case ETempoLidarReturnMode::Last:
-			ScanSegmentOut.set_return_mode(TempoSensors::LidarReturnMode::LRM_LAST);
-			break;
-		case ETempoLidarReturnMode::Dual:
-			ScanSegmentOut.set_return_mode(TempoSensors::LidarReturnMode::LRM_DUAL);
-			break;
-		case ETempoLidarReturnMode::Strongest:
-		default:
-			ScanSegmentOut.set_return_mode(TempoSensors::LidarReturnMode::LRM_STRONGEST);
-			break;
-		}
-
-		Read.ExtractMeasurementHeader(TransmissionTime, ScanSegmentOut.mutable_header());
-
-		ScanSegmentOut.set_scan_count(Read.NumCaptureComponents);
-		ScanSegmentOut.set_horizontal_beams(Read.HorizontalBeams);
-		ScanSegmentOut.set_vertical_beams(Read.VerticalBeams);
-		// Distances are emitted in meters (see CM2M conversion above), so the range is too.
-		ScanSegmentOut.mutable_distance_range_m()->set_min(QuantityConverter<CM2M>::Convert(Read.MinDistance));
-		ScanSegmentOut.mutable_distance_range_m()->set_max(QuantityConverter<CM2M>::Convert(Read.MaxDistance));
-		ScanSegmentOut.mutable_azimuth_range_rad()->set_max(FMath::DegreesToRadians(Read.HorizontalFOV / 2.0 + Read.RelativeYaw));
-		ScanSegmentOut.mutable_azimuth_range_rad()->set_min(FMath::DegreesToRadians(-Read.HorizontalFOV / 2.0 + Read.RelativeYaw));
-		ScanSegmentOut.mutable_elevation_range_rad()->set_max(FMath::DegreesToRadians(Read.MaxOutputElevationDeg));
-		ScanSegmentOut.mutable_elevation_range_rad()->set_min(FMath::DegreesToRadians(Read.MinOutputElevationDeg));
+		SegmentOut.ReturnMode = ReturnMode;
+		SegmentOut.Header = Read.MakeMeasurementHeader(TransmissionTime);
+		SegmentOut.ScanCount = Read.NumCaptureComponents;
+		SegmentOut.HorizontalBeams = Read.HorizontalBeams;
+		SegmentOut.VerticalBeams = Read.VerticalBeams;
+		// Distances are in meters, so the range is too.
+		SegmentOut.DistanceRange = FFloatInterval(static_cast<float>(QuantityConverter<CM2M>::Convert(Read.MinDistance)), static_cast<float>(QuantityConverter<CM2M>::Convert(Read.MaxDistance)));
+		SegmentOut.AzimuthRange = FFloatInterval(static_cast<float>(FMath::DegreesToRadians(-Read.HorizontalFOV / 2.0 + Read.RelativeYaw)),
+			static_cast<float>(FMath::DegreesToRadians(Read.HorizontalFOV / 2.0 + Read.RelativeYaw)));
+		SegmentOut.ElevationRange = FFloatInterval(static_cast<float>(FMath::DegreesToRadians(Read.MinOutputElevationDeg)),
+			static_cast<float>(FMath::DegreesToRadians(Read.MaxOutputElevationDeg)));
 
 		return true;
 	}
 }
 
-bool TTextureRead<FLidarPixel>::Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const
+bool TTextureRead<FLidarPixel>::Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const
 {
-	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
+	return DecodeLidarRead(*this, TransmissionTime, SegmentOut);
 }
 
-bool TTextureRead<FLidarPixelWithColor>::Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const
+bool TTextureRead<FLidarPixelWithColor>::Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const
 {
-	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
+	return DecodeLidarRead(*this, TransmissionTime, SegmentOut);
 }
 
-bool TTextureRead<FLidarPixelDepthOnly>::Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const
+bool TTextureRead<FLidarPixelDepthOnly>::Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const
 {
-	return DecodeLidarRead(*this, TransmissionTime, ScanSegmentOut);
+	return DecodeLidarRead(*this, TransmissionTime, SegmentOut);
 }
 
 TArray<FLidarScanRequest> UTempoLidar::TakeRequestsAnsweredBy_Locked(const FTextureRead& Read)
 {
 	const bool bLabelsRendered = VisitSharedRead(Read, [](const auto& Shared) { return Shared.bLabelsRendered; });
 	const bool bReadDepthOnly = Read.GetType() == TEXT("LidarDepthOnlyShared");
-	if (bLabelsRendered)
-	{
-		bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(PendingRequests);
-		return MoveTemp(PendingRequests);
-	}
 	// A read captured without its custom depth pass has all-zero labels. A request that wants labels
 	// waits for the first read that has them, which RenderCapture renders while one is pending. Only
 	// the streams this read answers become the last answered (DecodeAndRespond_Locked), so the next
 	// read waits for each of them to ask again, as after any other read.
-	TArray<FLidarScanRequest> Answered;
-	TArray<FLidarScanRequest> Waiting;
-	for (FLidarScanRequest& Pending : PendingRequests)
-	{
-		if (bReadDepthOnly ? !NeedsMaterials(Pending) : Pending.Request.exclude_labels())
-		{
-			Answered.Add(MoveTemp(Pending));
-		}
-		else
-		{
-			Waiting.Add(MoveTemp(Pending));
-		}
-	}
-	PendingRequests = MoveTemp(Waiting);
+	TArray<FLidarScanRequest> Answered = TempoLidarRequests::TakeRequestsAnsweredBy(PendingRequests, Read.SequenceId, bLabelsRendered, bReadDepthOnly);
+	bLabelRequestAnsweredSinceCapture |= AnyRequestsLabels(Answered);
 	return Answered;
 }
 
@@ -1342,7 +1286,10 @@ TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read
 		LastAnsweredStreams.Reset();
 		for (const FLidarScanRequest& Request : Requests)
 		{
-			LastAnsweredStreams.Add(Request.ResponseContinuation.GetHandle());
+			if (Request.Stream.IsValid())
+			{
+				LastAnsweredStreams.Add(Request.Stream);
+			}
 		}
 	}
 
@@ -1360,42 +1307,48 @@ TFuture<void> UTempoLidar::DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read
 		const bool bReadDepthOnly = Read->GetType() == TEXT("LidarDepthOnlyShared");
 		TArray<TUniquePtr<FTextureRead>> TextureReads = VisitSharedRead(*Read, [](auto& Shared) { return Shared.SplitIntoSlices(); });
 
-		TArray<TempoSensors::LidarScanSegment> Segments;
-		Segments.SetNum(TextureReads.Num());
-		// A slice that fails to decode is withheld rather than sent empty, so a client counting
-		// segments per sweep sees a missing one, not a malformed one.
-		TArray<bool> Decoded;
-		Decoded.SetNumZeroed(TextureReads.Num());
-		if (!Requests.IsEmpty())
+		// Each factory's requests share its segments (see TTempoMeasurementRequest::MakeMeasurement).
+		TArray<FLidarScanRequest::FFactory, TInlineAllocator<2>> Factories;
+		for (const FLidarScanRequest& Request : Requests)
 		{
-			ParallelFor(TextureReads.Num(), [&TextureReads, &Segments, &Decoded, TransmissionTimeCpy, bWithColor, bReadDepthOnly](int Index)
-			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarDecode);
-				if (bWithColor)
-				{
-					Decoded[Index] = static_cast<TTextureRead<FLidarPixelWithColor>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, Segments[Index]);
-				}
-				else if (bReadDepthOnly)
-				{
-					Decoded[Index] = static_cast<TTextureRead<FLidarPixelDepthOnly>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, Segments[Index]);
-				}
-				else
-				{
-					Decoded[Index] = static_cast<TTextureRead<FLidarPixel>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, Segments[Index]);
-				}
-			});
+			Factories.AddUnique(Request.MakeMeasurement);
 		}
 
-		TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarRespond);
-		for (int32 Index = 0; Index < Segments.Num(); ++Index)
+		for (const FLidarScanRequest::FFactory Factory : Factories)
 		{
-			if (!Decoded[Index])
+			// A slice that fails to decode is withheld rather than sent empty, so a client counting
+			// segments per sweep sees a missing one, not a malformed one.
+			TArray<TUniquePtr<FTempoLidarSegment>> Segments;
+			Segments.SetNum(TextureReads.Num());
+			ParallelFor(TextureReads.Num(), [&TextureReads, &Segments, Factory, TransmissionTimeCpy, bWithColor, bReadDepthOnly](int Index)
 			{
-				continue;
-			}
-			for (const auto& Request : Requests)
+				TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarDecode);
+				TUniquePtr<FTempoLidarSegment> Segment = Factory();
+				const bool bDecoded = bWithColor
+					? static_cast<TTextureRead<FLidarPixelWithColor>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, *Segment)
+					: bReadDepthOnly
+					? static_cast<TTextureRead<FLidarPixelDepthOnly>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, *Segment)
+					: static_cast<TTextureRead<FLidarPixel>*>(TextureReads[Index].Get())->Decode(TransmissionTimeCpy, *Segment);
+				if (bDecoded)
+				{
+					Segments[Index] = MoveTemp(Segment);
+				}
+			});
+
+			TRACE_CPUPROFILER_EVENT_SCOPE(TempoLidarRespond);
+			for (const TUniquePtr<FTempoLidarSegment>& Segment : Segments)
 			{
-				Request.ResponseContinuation.ExecuteIfBound(Segments[Index], grpc::Status_OK);
+				if (!Segment)
+				{
+					continue;
+				}
+				for (const FLidarScanRequest& Request : Requests)
+				{
+					if (Request.MakeMeasurement == Factory)
+					{
+						Request.Respond(*Segment, FTempoMeasurementStatus());
+					}
+				}
 			}
 		}
 		InFlight->fetch_sub(1);

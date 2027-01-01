@@ -5,6 +5,7 @@
 #include "TempoTiledSceneCaptureComponent.h"
 #include "TempoLidarParticipatingMedia.h"
 
+#include "TempoMeasurements.h"
 #include "TempoSensors/Lidar.pb.h"
 
 #include "CoreMinimal.h"
@@ -118,12 +119,6 @@ private:
 	float SceneDepth = 0.0f;
 };
 static_assert(sizeof(FLidarPixelDepthOnly) == 4, "FLidarPixelDepthOnly must match PF_R32_FLOAT stride");
-
-struct FLidarScanRequest
-{
-	TempoSensors::LidarScanRequest Request;
-	TResponseDelegate<TempoSensors::LidarScanSegment> ResponseContinuation;
-};
 
 // Intrinsic calibration for a single beam channel, matching vendor calibration file conventions.
 USTRUCT(BlueprintType)
@@ -398,6 +393,10 @@ public:
 	virtual bool RendersLighting() const override { return bColorEnabled; }
 	// End ITempoSensorInterface
 
+	// The request is answered once for each segment of the next scan (FTempoLidarSegment::ScanCount).
+	void RequestMeasurement(FLidarScanRequest Request);
+
+	// The same, answered with gRPC messages.
 	void RequestMeasurement(const TempoSensors::LidarScanRequest& Request, const TResponseDelegate<TempoSensors::LidarScanSegment>& ResponseContinuation);
 
 	// USceneCaptureComponent::AddReferencedObjects only walks the inherited ViewStates indirect
@@ -421,8 +420,8 @@ protected:
 	// streams it answers. Under RequestsMutex.
 	TFuture<void> DecodeAndRespond_Locked(TSharedPtr<FTextureRead> Read, TArray<FLidarScanRequest> Requests, double TransmissionTime);
 
-	// Takes the pending requests Read can answer out of PendingRequests: all of them if it was
-	// rendered with labels, and otherwise only those that set exclude_labels. Under RequestsMutex.
+	// Takes the pending requests Read can answer out of PendingRequests (see TempoLidarRequests.h). Under
+	// RequestsMutex.
 	TArray<FLidarScanRequest> TakeRequestsAnsweredBy_Locked(const FTextureRead& Read);
 
 	// The readback watcher's thread, through the lidar's launch handle, right after it read Read: launch
@@ -690,7 +689,7 @@ protected:
 	// for that frame, and a client waiting for it before it steps on would wait forever. The read
 	// captured for it instead waits for the stream's next request.
 	bool bRequestedSinceCapture = false;
-	// The streams the last decode launched answered, by their response delegate's handle. One read
+	// The streams the last decode launched answered, by their request's Stream. One read
 	// answers every stream of this lidar, and each asks for its next sweep only once its last response
 	// is written, so a read can complete with one stream back and another still being written to.
 	// Decoded then, it would answer the first alone and be lost to the second. See
@@ -829,8 +828,8 @@ struct TTextureRead<FLidarPixel> : TLidarTextureReadBase<FLidarPixel>
 
 	virtual FName GetType() const override { return TEXT("Lidar"); }
 
-	// Returns false, leaving ScanSegmentOut untouched, if the read cannot be decoded.
-	bool Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const;
+	// Returns false, leaving SegmentOut untouched, if the read cannot be decoded.
+	bool Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const;
 };
 
 template <>
@@ -840,8 +839,8 @@ struct TTextureRead<FLidarPixelWithColor> : TLidarTextureReadBase<FLidarPixelWit
 
 	virtual FName GetType() const override { return TEXT("LidarColor"); }
 
-	// Returns false, leaving ScanSegmentOut untouched, if the read cannot be decoded.
-	bool Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const;
+	// Returns false, leaving SegmentOut untouched, if the read cannot be decoded.
+	bool Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const;
 };
 
 template <>
@@ -851,8 +850,8 @@ struct TTextureRead<FLidarPixelDepthOnly> : TLidarTextureReadBase<FLidarPixelDep
 
 	virtual FName GetType() const override { return TEXT("LidarDepthOnly"); }
 
-	// Returns false, leaving ScanSegmentOut untouched, if the read cannot be decoded.
-	bool Decode(float TransmissionTime, TempoSensors::LidarScanSegment& ScanSegmentOut) const;
+	// Returns false, leaving SegmentOut untouched, if the read cannot be decoded.
+	bool Decode(float TransmissionTime, FTempoLidarSegment& SegmentOut) const;
 };
 
 // A texture read that holds the horizontally-packed pixels of all active lidar slices.

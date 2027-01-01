@@ -49,6 +49,7 @@ server, so a client opens a single connection and reaches all of them.
 | [TempoPCG](../plugins/tempo-pcg.md) | Custom PCG nodes and graphs for procedural content | — |
 | [TempoROS](../plugins/tempo-ros.md) | ROS 2 via in-process `rclcpp`. Standalone — usable without the rest of Tempo | — |
 | [TempoROSBridge](../plugins/tempo-ros-bridge.md) | Publishes Tempo's data onto ROS topics | TempoROS, TempoCore |
+| [TempoCarlaBridge](../plugins/tempo-carla-bridge.md) | Tempo's cameras and lidar as CARLA sensors | TempoSensors, CARLA |
 
 ## How a request reaches your code
 
