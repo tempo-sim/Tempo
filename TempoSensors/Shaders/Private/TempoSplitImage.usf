@@ -1,0 +1,117 @@
+// Copyright Tempo Simulation, LLC. All Rights Reserved
+
+// Splits a camera's final image, which packs color, label and depth in one texel, into an image of each, as
+// clients are sent them: three bytes of color, one of label and a float of depth in meters per pixel, with
+// no padding. Or writes one of them encoded, four bytes to a pixel in FColor's order, as CARLA's clients are
+// sent every kind. See FCameraPixelNoDepth and FCameraPixelWithDepth for the packing.
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ComputeShaderUtils.ush"
+
+#define NOT_WRITTEN 0xFFFFFFFFu
+
+Texture2D<float4> InputTexture;
+uint2 InputSize;
+uint bInputHasDepth;
+uint bColorIsBGR;
+// Bytes into Output, or NOT_WRITTEN.
+uint ColorOffset;
+uint LabelOffset;
+uint DepthOffset;
+uint EncodedOffset;
+float MaxDepthMeters;
+float DepthLog2PerCode;
+// Which image to encode, and for depth, what the largest 24-bit value is.
+uint EncodedKind;
+float EncodedDepthRangeMeters;
+// 256 bytes: what to encode for each label.
+uint4 EncodedLabelMap[16];
+
+RWByteAddressBuffer Output;
+
+uint PackBGRA(uint R, uint G, uint B)
+{
+	return B | (G << 8) | (R << 16) | 0xFF000000u;
+}
+
+uint Encode(uint3 ColorRGB, uint Label, float Depth)
+{
+	if (EncodedKind == ENCODED_COLOR)
+	{
+		return PackBGRA(ColorRGB.r, ColorRGB.g, ColorRGB.b);
+	}
+	if (EncodedKind == ENCODED_DEPTH)
+	{
+		const uint Value = min((uint)(saturate(Depth / EncodedDepthRangeMeters) * 16777215.0f + 0.5f), 16777215u);
+		return PackBGRA(Value & 0xFF, (Value >> 8) & 0xFF, Value >> 16);
+	}
+	const uint Word = EncodedLabelMap[Label >> 4][(Label >> 2) & 3];
+	return PackBGRA((Word >> ((Label & 3) * 8)) & 0xFF, 0, 0);
+}
+
+// Four consecutive pixels each: the fewest whose every image is a whole number of words.
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void MainCS(uint3 GroupId : SV_GroupID, uint GroupIndex : SV_GroupIndex)
+{
+	const uint Quad = GetUnWrappedDispatchThreadId(GroupId, GroupIndex, THREADGROUP_SIZE);
+	const uint NumPixels = InputSize.x * InputSize.y;
+	if (Quad * 4 >= NumPixels)
+	{
+		return;
+	}
+
+	uint4 Colors = 0;
+	uint4 Labels = 0;
+	float4 Depths = 0;
+	uint4 Encoded = 0;
+	for (uint Index = 0; Index < 4; ++Index)
+	{
+		const uint Pixel = Quad * 4 + Index;
+		if (Pixel >= NumPixels)
+		{
+			break;
+		}
+		const float4 Texel = InputTexture.Load(int3(Pixel % InputSize.x, Pixel / InputSize.x, 0));
+		uint3 Color;
+		if (bInputHasDepth)
+		{
+			const uint4 Words = (uint4)(Texel * 65535.0f + 0.5f);
+			Color = uint3(Words.x & 0xFF, Words.x >> 8, Words.y & 0xFF);
+			Labels[Index] = Words.y >> 8;
+			const uint Code = ((Words.z | (Words.w << 16)) >> 2) & MAX_DEPTH_CODE;
+			Depths[Index] = MaxDepthMeters * exp2((float)Code * DepthLog2PerCode);
+		}
+		else
+		{
+			const uint4 Bytes = (uint4)(Texel * 255.0f + 0.5f);
+			Color = Bytes.rgb;
+			Labels[Index] = Bytes.a;
+		}
+		if (EncodedOffset != NOT_WRITTEN)
+		{
+			Encoded[Index] = Encode(Color, Labels[Index], Depths[Index]);
+		}
+		Color = bColorIsBGR ? Color.bgr : Color;
+		Colors[Index] = Color.r | (Color.g << 8) | (Color.b << 16);
+	}
+
+	if (ColorOffset != NOT_WRITTEN)
+	{
+		Output.Store3(ColorOffset + Quad * 12, uint3(
+			Colors.x | (Colors.y << 24),
+			(Colors.y >> 8) | (Colors.z << 16),
+			(Colors.z >> 16) | (Colors.w << 8)));
+	}
+	if (LabelOffset != NOT_WRITTEN)
+	{
+		Output.Store(LabelOffset + Quad * 4, Labels.x | (Labels.y << 8) | (Labels.z << 16) | (Labels.w << 24));
+	}
+	if (DepthOffset != NOT_WRITTEN)
+	{
+		Output.Store4(DepthOffset + Quad * 16, asuint(Depths));
+	}
+	if (EncodedOffset != NOT_WRITTEN)
+	{
+		Output.Store4(EncodedOffset + Quad * 16, Encoded);
+	}
+}

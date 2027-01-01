@@ -3,7 +3,9 @@
 #include "TempoCamera.h"
 
 #include "TempoActorLabeler.h"
+#include "TempoCameraEncodedImages.h"
 #include "TempoCameraExposureMeter.h"
+#include "TempoCameraSplitRead.h"
 #include "TempoCameraStreamRequests.h"
 #include "TempoCameraVideoEncoder.h"
 #include "TempoConversion.h"
@@ -51,6 +53,13 @@ namespace
 		TEXT("Tempo.Camera.FastPathWithDepth"), true,
 		TEXT("Whether a single-tile camera streaming depth renders straight into its final image, as one that isn't does. ")
 		TEXT("Off: it renders through the multi-tile path's stitch, tonemap and merge passes."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarSplitOnGPU(
+		TEXT("TempoSensors.Camera.SplitOnGPU"), 1,
+		TEXT("Whether the GPU splits a camera's packed image into the ones its clients are sent (1), or the CPU does (0). ")
+		TEXT("2: the GPU does, and what the CPU would have made of the same capture is compared with it and logged (see TempoSensors.Camera.SplitChecks). ")
+		TEXT("A camera streaming bounding boxes always reads the packed image back."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<int32> CVarLogExposureMeter(
@@ -690,6 +699,7 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 		{
 			return A.Format.Get(ProjectColorFormat) == B.Format.Get(ProjectColorFormat);
 		});
+	TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraDecodeAll);
 	for (TMeasurementGroup<FColorImageRequest>& Group : ColorGroups)
 	{
 		const ETempoColorFormat Format = Group.Requests[0]->Format.Get(ProjectColorFormat);
@@ -875,6 +885,225 @@ void RespondToImageRequests(const TTextureRead<PixelType>* TextureRead,
 	}
 }
 
+namespace
+{
+// Answers from a read the GPU has already split.
+void RespondWithSplitImages(const FTempoCameraSplitRead& Read, const TArray<FColorImageRequest>& ColorRequests,
+	const TArray<FLabelImageRequest>& LabelRequests, const TArray<FDepthImageRequest>& DepthRequests, float TransmissionTime)
+{
+	struct FCopy
+	{
+		uint8* To;
+		const uint8* From;
+		int64 NumBytes;
+	};
+	TArray<FCopy> Copies;
+	auto AddCopy = [&Copies](FTempoImage& Image, const uint8* From)
+	{
+		if (!From)
+		{
+			FMemory::Memzero(Image.GetData(), Image.GetNumBytes());
+			return;
+		}
+		constexpr int64 BytesPerCopy = 1024 * 1024;
+		for (int64 Offset = 0; Offset < Image.GetNumBytes(); Offset += BytesPerCopy)
+		{
+			Copies.Add({ Image.GetData() + Offset, From + Offset, FMath::Min(BytesPerCopy, Image.GetNumBytes() - Offset) });
+		}
+	};
+	auto Prepare = [&Read, TransmissionTime](FTempoImage& Image, int32 BytesPerPixel)
+	{
+		uint8* Pixels = nullptr;
+		PrepareImage(Image, Read, BytesPerPixel, TransmissionTime, Pixels);
+	};
+
+	const ETempoColorFormat ProjectColorFormat = GetProjectColorFormat();
+	TArray<TMeasurementGroup<FColorImageRequest>> ColorGroups = GroupRequests(ColorRequests,
+		[ProjectColorFormat](const FColorImageRequest& A, const FColorImageRequest& B)
+		{
+			return A.Format.Get(ProjectColorFormat) == B.Format.Get(ProjectColorFormat);
+		});
+	TArray<TMeasurementGroup<FLabelImageRequest>> LabelGroups = GroupRequests(LabelRequests);
+	TArray<TMeasurementGroup<FDepthImageRequest>> DepthGroups = GroupRequests(DepthRequests);
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraPrepareImages);
+		for (TMeasurementGroup<FColorImageRequest>& Group : ColorGroups)
+		{
+			FTempoColorImage& Image = *Group.Measurement;
+			Image.Format = Group.Requests[0]->Format.Get(ProjectColorFormat);
+			const int32 BytesPerPixel = GetTempoColorFormatBytes(Image.Format);
+			Prepare(Image, BytesPerPixel);
+			const uint8* const From = Read.GetColor();
+			if (Image.Format == Read.Images.ColorFormat || !From)
+			{
+				AddCopy(Image, From);
+				continue;
+			}
+			// The split writes the project's format. C++ can ask for another, as the CARLA bridge does for
+			// BGRA8 when told not to have the GPU encode its images.
+			const bool bSwap = Read.Images.ColorFormat != (Image.Format == ETempoColorFormat::RGB8 ? ETempoColorFormat::RGB8 : ETempoColorFormat::BGR8);
+			const int32 NumBands = ComputeRowBands(GDecodeRowBands, Image.Height, Image.Width, GDecodeMinPixelsPerBand);
+			ParallelFor(TEXT("TempoCameraConvertColor"), NumBands, 1, [&Image, From, bSwap, BytesPerPixel, NumBands](int32 Band)
+			{
+				const int64 Begin = static_cast<int64>(Image.Height) * Band / NumBands * Image.Width;
+				const int64 End = static_cast<int64>(Image.Height) * (Band + 1) / NumBands * Image.Width;
+				for (int64 Index = Begin; Index < End; ++Index)
+				{
+					uint8* const To = Image.GetData() + Index * BytesPerPixel;
+					To[0] = From[Index * 3 + (bSwap ? 2 : 0)];
+					To[1] = From[Index * 3 + 1];
+					To[2] = From[Index * 3 + (bSwap ? 0 : 2)];
+					if (BytesPerPixel == 4)
+					{
+						To[3] = 255;
+					}
+				}
+			});
+		}
+		for (TMeasurementGroup<FLabelImageRequest>& Group : LabelGroups)
+		{
+			Prepare(*Group.Measurement, 1);
+			AddCopy(*Group.Measurement, Read.GetLabels());
+		}
+		for (TMeasurementGroup<FDepthImageRequest>& Group : DepthGroups)
+		{
+			Prepare(*Group.Measurement, sizeof(float));
+			AddCopy(*Group.Measurement, Read.GetDepths());
+		}
+	}
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraCopyImages);
+		ParallelFor(TEXT("TempoCameraCopyImage"), Copies.Num(), 1, [&Copies](int32 Index)
+		{
+			FMemory::Memcpy(Copies[Index].To, Copies[Index].From, Copies[Index].NumBytes);
+		});
+	}
+
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraRespond);
+		TArray<TFunction<void()>> Answers;
+		AddAnswers(ColorGroups, Answers);
+		AddAnswers(LabelGroups, Answers);
+		AddAnswers(DepthGroups, Answers);
+		ParallelFor(TEXT("TempoCameraAnswer"), Answers.Num(), 1, [&Answers](int32 Index) { Answers[Index](); });
+	}
+}
+
+// How many captures have been compared, and how many differed.
+std::atomic<int32> NumSplitsChecked = 0;
+std::atomic<int32> NumSplitsDifferent = 0;
+
+FAutoConsoleCommandWithArgsAndOutputDevice SplitChecksCommand(
+	TEXT("TempoSensors.Camera.SplitChecks"),
+	TEXT("Prints how many captures TempoSensors.Camera.SplitOnGPU 2 has compared, and in how many the GPU's images differed from the CPU's. ")
+	TEXT("With \"reset\", starts both again from zero."),
+	FConsoleCommandWithArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, FOutputDevice& Output)
+	{
+		if (Args.Contains(TEXT("reset")))
+		{
+			NumSplitsChecked = 0;
+			NumSplitsDifferent = 0;
+		}
+		Output.Logf(TEXT("checked=%d different=%d"), NumSplitsChecked.load(), NumSplitsDifferent.load());
+	}));
+
+// Compares what clients are sent from a split read, in every color format, with what they are sent from the
+// packed image of the same capture.
+void CheckSplitImages(const FTempoCameraSplitRead& Read)
+{
+	// The GPU's exp2 is its driver's. Vulkan allows 3.5e-6 over a 10000:1 range of depths.
+	constexpr double MaxDepthError = 1e-5;
+
+	struct FImages
+	{
+		TArray64<uint8> Images[5];
+	};
+	auto Answer = [&Read](FImages& Out, TFunctionRef<void(const TArray<FColorImageRequest>&, const TArray<FLabelImageRequest>&, const TArray<FDepthImageRequest>&)> Respond)
+	{
+		TArray<FColorImageRequest> ColorRequests;
+		TArray<FLabelImageRequest> LabelRequests;
+		TArray<FDepthImageRequest> DepthRequests;
+		if (Read.Images.bColor)
+		{
+			for (const ETempoColorFormat Format : { ETempoColorFormat::RGB8, ETempoColorFormat::BGR8, ETempoColorFormat::BGRA8 })
+			{
+				FColorImageRequest& Request = ColorRequests.AddDefaulted_GetRef();
+				Request.Format = Format;
+				Request.Respond = [To = &Out.Images[static_cast<int32>(Format)]](const FTempoColorImage& Image, const FTempoMeasurementStatus&) { To->Append(Image.GetData(), Image.GetNumBytes()); };
+			}
+		}
+		if (Read.Images.bLabel)
+		{
+			LabelRequests.AddDefaulted_GetRef().Respond = [To = &Out.Images[3]](const FTempoLabelImage& Image, const FTempoMeasurementStatus&) { To->Append(Image.GetData(), Image.GetNumBytes()); };
+		}
+		if (Read.Images.bDepth)
+		{
+			DepthRequests.AddDefaulted_GetRef().Respond = [To = &Out.Images[4]](const FTempoDepthImage& Image, const FTempoMeasurementStatus&) { To->Append(Image.GetData(), Image.GetNumBytes()); };
+		}
+		Respond(ColorRequests, LabelRequests, DepthRequests);
+	};
+
+	FImages Split;
+	FImages Packed;
+	Answer(Split, [&Read](const TArray<FColorImageRequest>& Color, const TArray<FLabelImageRequest>& Label, const TArray<FDepthImageRequest>& Depth)
+	{
+		RespondWithSplitImages(Read, Color, Label, Depth, 0.0f);
+	});
+	Answer(Packed, [&Read](const TArray<FColorImageRequest>& Color, const TArray<FLabelImageRequest>& Label, const TArray<FDepthImageRequest>& Depth)
+	{
+		if (Read.Packed->GetType() == TEXT("WithDepth"))
+		{
+			static_cast<const TTextureRead<FCameraPixelWithDepth>*>(Read.Packed.Get())->RespondToRequests(Color, Label, Depth, {}, 0.0f);
+		}
+		else
+		{
+			static_cast<const TTextureRead<FCameraPixelNoDepth>*>(Read.Packed.Get())->RespondToRequests(Color, Label, {}, 0.0f);
+		}
+	});
+
+	static_assert(static_cast<int32>(ETempoColorFormat::RGB8) < 3 && static_cast<int32>(ETempoColorFormat::BGR8) < 3 && static_cast<int32>(ETempoColorFormat::BGRA8) < 3);
+	int64 NumBytesDifferent = 0;
+	for (int32 Kind = 0; Kind < 4; ++Kind)
+	{
+		const TArray64<uint8>& A = Split.Images[Kind];
+		const TArray64<uint8>& B = Packed.Images[Kind];
+		if (A.Num() != B.Num())
+		{
+			NumBytesDifferent += FMath::Max(A.Num(), B.Num());
+			continue;
+		}
+		for (int64 Index = 0; Index < A.Num(); ++Index)
+		{
+			NumBytesDifferent += A[Index] != B[Index];
+		}
+	}
+	double DepthError = Split.Images[4].Num() == Packed.Images[4].Num() ? 0.0 : 1.0;
+	if (DepthError == 0.0)
+	{
+		const float* const A = reinterpret_cast<const float*>(Split.Images[4].GetData());
+		const float* const B = reinterpret_cast<const float*>(Packed.Images[4].GetData());
+		for (int64 Index = 0; Index < Split.Images[4].Num() / static_cast<int64>(sizeof(float)); ++Index)
+		{
+			DepthError = FMath::Max(DepthError, FMath::Abs(static_cast<double>(A[Index]) / B[Index] - 1.0));
+		}
+	}
+
+	const bool bDifferent = NumBytesDifferent != 0 || !(DepthError <= MaxDepthError);
+	++NumSplitsChecked;
+	NumSplitsDifferent += bDifferent;
+	const FString Result = FString::Printf(TEXT("Split of capture %d (color %d, labels %d, depth %d): %lld bytes of color and labels differ, and depth by at most %g of itself"),
+		Read.SequenceId, Read.Images.bColor, Read.Images.bLabel, Read.Images.bDepth, NumBytesDifferent, DepthError);
+	if (bDifferent)
+	{
+		UE_LOG(LogTempoSensors, Error, TEXT("%s"), *Result);
+	}
+	else
+	{
+		UE_LOG(LogTempoSensors, Display, TEXT("%s"), *Result);
+	}
+}
+}
+
 void TTextureRead<FCameraPixelNoDepth>::RespondToRequests(const TArray<FColorImageRequest>& ColorRequests,
 	const TArray<FLabelImageRequest>& LabelRequests,
 	const TArray<FBoundingBoxesRequest>& BoundingBoxRequests,
@@ -916,6 +1145,10 @@ UTempoCamera::UTempoCamera()
 	PixelFormatOverride = EPixelFormat::PF_Unknown;
 
 	ApplyPhotorealisticRenderSettings(PostProcessSettings, ShowFlags, bUseRayTracingIfEnabled);
+	SplitBuffers = MakeShared<FTempoCameraSplitBuffers>();
+
+	// Here, so that the render thread never sees it change.
+	EncodedImages = MakeShared<FTempoCameraEncodedImages, ESPMode::ThreadSafe>();
 }
 
 bool UTempoCamera::HasDetectedParameterChange() const
@@ -1044,6 +1277,74 @@ uint8 UTempoCamera::GetPendingRequestKinds_Locked() const
 		| (PendingBoundingBoxesRequests.IsEmpty() ? 0 : RK_BoundingBoxes));
 }
 
+uint8 UTempoCamera::GetServedRequestKinds(const FTextureRead& Read)
+{
+	if (Read.GetType() == TEXT("Split"))
+	{
+		const FTempoCameraSplitRead::FImages& Images = static_cast<const FTempoCameraSplitRead&>(Read).Images;
+		return static_cast<uint8>((Images.bColor ? RK_Color : 0) | (Images.bLabel ? RK_Label : 0) | (Images.bDepth ? RK_Depth : 0));
+	}
+	// A read captured without lit color leaves color requests waiting, and one captured without its custom
+	// depth pass leaves those for labels, for the first read that has them (RenderCapture renders each while
+	// any is pending). And a NoDepth read that completes while
+	// bDepthEnabled has since flipped to true (or vice versa) cannot satisfy depth requests, so this keys
+	// off the read's type rather than the current bDepthEnabled.
+	const bool bHasDepth = Read.GetType() == TEXT("WithDepth");
+	const bool bHasLabels = bHasDepth
+		? static_cast<const TTextureRead<FCameraPixelWithDepth>&>(Read).bLabelsRendered
+		: static_cast<const TTextureRead<FCameraPixelNoDepth>&>(Read).bLabelsRendered;
+	return static_cast<uint8>((Read.bColorRendered ? RK_Color : 0) | (bHasDepth ? RK_Depth : 0) | (bHasLabels ? RK_Label | RK_BoundingBoxes : 0));
+}
+
+void UTempoCamera::AddRequestKind_Locked(ERequestKind Kind)
+{
+	const uint32 Index = FMath::CountTrailingZeros(static_cast<uint32>(Kind));
+	LastRequestFrames[Index] = GFrameCounter;
+	bRequestedBefore[Index] = true;
+}
+
+uint8 UTempoCamera::GetRecentRequestKinds_Locked() const
+{
+	uint8 Kinds = GetPendingRequestKinds_Locked();
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(LastRequestFrames); ++Index)
+	{
+		if (bRequestedBefore[Index] && GFrameCounter - LastRequestFrames[Index] <= static_cast<uint64>(RequestKindForgetFrames))
+		{
+			Kinds |= static_cast<uint8>(1 << Index);
+		}
+	}
+	return Kinds;
+}
+
+TSharedPtr<FTempoCameraSplitRead> UTempoCamera::MakeSplitRead(bool bColorRendered, bool bLabelsRendered)
+{
+	if (CVarSplitOnGPU.GetValueOnGameThread() == 0)
+	{
+		return nullptr;
+	}
+	uint8 Kinds;
+	int32 ReadSequenceId;
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		Kinds = GetRecentRequestKinds_Locked();
+		ReadSequenceId = SequenceId;
+	}
+	FTempoCameraSplitRead::FImages Images;
+	Images.bColor = (Kinds & RK_Color) != 0 && bColorRendered;
+	Images.bLabel = (Kinds & RK_Label) != 0 && bLabelsRendered;
+	Images.bDepth = (Kinds & RK_Depth) != 0 && bDepthEnabled;
+	if ((Kinds & RK_BoundingBoxes) != 0 || !(Images.bColor || Images.bLabel || Images.bDepth))
+	{
+		return nullptr;
+	}
+	Images.ColorFormat = GetProjectColorFormat();
+	Images.bPackedDepth = bDepthEnabled;
+	Images.MinDepth = MinDepth;
+	Images.MaxDepth = MaxDepth;
+	return MakeShared<FTempoCameraSplitRead>(SizeXY, ReadSequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
+		GetComponentTransform(), Images, SplitBuffers.ToSharedRef());
+}
+
 uint8 UTempoCamera::GetRequestKinds(const TArray<FColorImageRequest>& ColorRequests, const TArray<FLabelImageRequest>& LabelRequests,
 	const TArray<FDepthImageRequest>& DepthRequests, const TArray<FBoundingBoxesRequest>& BoundingBoxRequests)
 {
@@ -1112,33 +1413,27 @@ TOptional<TFuture<void>> UTempoCamera::SendMeasurements()
 		TSharedPtr<FTextureRead> TextureRead = DecodesInFlight->load() == 0 ? TextureReadQueue.DequeueIfReadComplete() : nullptr;
 		if (TextureRead)
 		{
-			const bool bReadHasDepth = TextureRead->GetType() == TEXT("WithDepth");
-			const bool bReadHasLabels = bReadHasDepth
-				? static_cast<TTextureRead<FCameraPixelWithDepth>*>(TextureRead.Get())->bLabelsRendered
-				: static_cast<TTextureRead<FCameraPixelNoDepth>*>(TextureRead.Get())->bLabelsRendered;
+			const uint8 ServedKinds = GetServedRequestKinds(*TextureRead);
 			// Only requests this capture is new enough for (see StreamLastSequenceIds). A read too old
 			// for every request is still decoded, for nobody, so it doesn't hold up the newer ones.
 			const int32 ReadSequenceId = TextureRead->SequenceId;
-			// A read captured without lit color leaves those requests waiting too.
 			TArray<FColorImageRequest> ColorRequests;
-			if (TextureRead->bColorRendered)
-			{
-				ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
-			}
 			TArray<FLabelImageRequest> LabelRequests;
 			TArray<FDepthImageRequest> DepthRequests;
 			TArray<FBoundingBoxesRequest> BoundingBoxRequests;
-			// A read captured without its custom depth pass has no labels; those requests wait for the
-			// first read that does (RenderCapture renders it while any is pending).
-			if (bReadHasLabels)
+			if (ServedKinds & RK_Color)
+			{
+				ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
+			}
+			if (ServedKinds & RK_Label)
 			{
 				LabelRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingLabelImageRequests, ReadSequenceId, StreamLastSequenceIds);
+			}
+			if (ServedKinds & RK_BoundingBoxes)
+			{
 				BoundingBoxRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingBoundingBoxesRequests, ReadSequenceId, StreamLastSequenceIds);
 			}
-			// A NoDepth read that completes while bDepthEnabled has since flipped to true (or vice
-			// versa) cannot satisfy depth requests. Key off the read's type rather than the current
-			// bDepthEnabled so stale requests aren't dropped across a toggle boundary.
-			if (bReadHasDepth)
+			if (ServedKinds & RK_Depth)
 			{
 				DepthRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingDepthImageRequests, ReadSequenceId, StreamLastSequenceIds);
 			}
@@ -1301,6 +1596,7 @@ void UTempoCamera::RequestMeasurement(FColorImageRequest Request)
 	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
 	PendingColorImageRequests.Add(MoveTemp(Request));
 	LastColorRequestFrame = GFrameCounter;
+	AddRequestKind_Locked(RK_Color);
 	bRequestedSinceCapture = true;
 }
 
@@ -1309,6 +1605,7 @@ void UTempoCamera::RequestMeasurement(FLabelImageRequest Request)
 	FScopeLock RequestsLock(&RequestsMutex);
 	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
 	PendingLabelImageRequests.Add(MoveTemp(Request));
+	AddRequestKind_Locked(RK_Label);
 	LastLabelRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
 }
@@ -1319,6 +1616,7 @@ void UTempoCamera::RequestMeasurement(FDepthImageRequest Request)
 		FScopeLock RequestsLock(&RequestsMutex);
 		Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
 		PendingDepthImageRequests.Add(MoveTemp(Request));
+		AddRequestKind_Locked(RK_Depth);
 		bRequestedSinceCapture = true;
 	}
 
@@ -1338,8 +1636,34 @@ void UTempoCamera::RequestMeasurement(FBoundingBoxesRequest Request)
 	FScopeLock RequestsLock(&RequestsMutex);
 	Request.MinSequenceId = GetMinSequenceId_Locked(Request.Stream);
 	PendingBoundingBoxesRequests.Add(MoveTemp(Request));
+	AddRequestKind_Locked(RK_BoundingBoxes);
 	LastLabelRequestFrame = GFrameCounter;
 	bRequestedSinceCapture = true;
+}
+
+void UTempoCamera::RequestMeasurement(FEncodedImageRequest Request)
+{
+	const ETempoEncodedImageKind Kind = Request.Kind;
+	PendingEncodedImageRequests.Add(MoveTemp(Request));
+	if (Kind == ETempoEncodedImageKind::Color)
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		LastColorRequestFrame = GFrameCounter;
+	}
+	else if (Kind == ETempoEncodedImageKind::Label)
+	{
+		LastLabelRequestFrame = GFrameCounter;
+	}
+	else if (Kind == ETempoEncodedImageKind::Depth)
+	{
+		{
+			FScopeLock RequestsLock(&RequestsMutex);
+			bDepthRequestedSinceSend = true;
+		}
+		// As for a decoded depth image.
+		FramesWithoutDepth = 0;
+		SetDepthEnabled(true);
+	}
 }
 
 void UTempoCamera::RequestMeasurement(FVideoRequest Request)
@@ -1434,9 +1758,29 @@ bool UTempoCamera::SetCalibratedIntrinsics(const FIntPoint& InSizeXY, double Foc
 	return true;
 }
 
+bool UTempoCamera::IsAwaitingRender()
+{
+	return Super::IsAwaitingRender() || EncodedImages->IsPending();
+}
+
+void UTempoCamera::BlockUntilMeasurementsReady() const
+{
+	if (EncodedImages->IsPending())
+	{
+		ENQUEUE_RENDER_COMMAND(TempoAnswerEncodedImages)(
+			[EncodedImages = EncodedImages](FRHICommandListImmediate& RHICmdList)
+			{
+				EncodedImages->Answer_RenderThread(RHICmdList, /*bWait=*/true);
+			});
+	}
+	// Flushes the render thread.
+	Super::BlockUntilMeasurementsReady();
+}
+
 void UTempoCamera::OnRenderCompleted()
 {
 	Super::OnRenderCompleted();
+	EncodedImages->Answer_RenderThread(FRHICommandListExecutor::GetImmediateCommandList(), /*bWait=*/false);
 	LaunchDecodeForCompletedRead_RenderThread();
 
 	UTextureRenderTarget2D* RT = SharedFinalTextureTarget;
@@ -1521,7 +1865,16 @@ TFuture<void> UTempoCamera::DecodeAndRespond(TSharedPtr<FTextureRead> TextureRea
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(TempoCameraDecodeAndRespond);
 
-		if (TextureRead->GetType() == TEXT("WithDepth"))
+		if (TextureRead->GetType() == TEXT("Split"))
+		{
+			const FTempoCameraSplitRead& SplitRead = static_cast<const FTempoCameraSplitRead&>(*TextureRead);
+			RespondWithSplitImages(SplitRead, ColorImageRequests, LabelImageRequests, DepthImageRequests, TransmissionTimeCpy);
+			if (SplitRead.Packed)
+			{
+				CheckSplitImages(SplitRead);
+			}
+		}
+		else if (TextureRead->GetType() == TEXT("WithDepth"))
 		{
 			static_cast<TTextureRead<FCameraPixelWithDepth>*>(TextureRead.Get())->RespondToRequests(
 				ColorImageRequests, LabelImageRequests, DepthImageRequests, BoundingBoxRequests, TransmissionTimeCpy);
@@ -1574,22 +1927,22 @@ void UTempoCamera::LaunchDecodeForCompletedRead_RenderThread()
 		{
 			return;
 		}
-		const bool bReadHasDepth = TextureRead->GetType() == TEXT("WithDepth");
-		const bool bReadHasLabels = bReadHasDepth
-			? static_cast<TTextureRead<FCameraPixelWithDepth>*>(TextureRead.Get())->bLabelsRendered
-			: static_cast<TTextureRead<FCameraPixelNoDepth>*>(TextureRead.Get())->bLabelsRendered;
+		const uint8 ServedKinds = GetServedRequestKinds(*TextureRead);
 		// Only requests this capture is new enough for, as at the game thread's send.
 		const int32 ReadSequenceId = TextureRead->SequenceId;
-		if (TextureRead->bColorRendered)
+		if (ServedKinds & RK_Color)
 		{
 			ColorRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingColorImageRequests, ReadSequenceId, StreamLastSequenceIds);
 		}
-		if (bReadHasLabels)
+		if (ServedKinds & RK_Label)
 		{
 			LabelRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingLabelImageRequests, ReadSequenceId, StreamLastSequenceIds);
+		}
+		if (ServedKinds & RK_BoundingBoxes)
+		{
 			BoundingBoxRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingBoundingBoxesRequests, ReadSequenceId, StreamLastSequenceIds);
 		}
-		if (bReadHasDepth)
+		if (ServedKinds & RK_Depth)
 		{
 			DepthRequests = TempoCameraStreamRequests::TakeRequestsAnsweredBy(PendingDepthImageRequests, ReadSequenceId, StreamLastSequenceIds);
 			bDepthRequestedSinceSend |= !DepthRequests.IsEmpty();
@@ -2085,6 +2438,11 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 			|| GFrameCounter - LastColorRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 		bLabelsPending = !PendingLabelImageRequests.IsEmpty() || !PendingBoundingBoxesRequests.IsEmpty();
 	}
+	for (const FEncodedImageRequest& Request : PendingEncodedImageRequests)
+	{
+		bColorPending |= Request.Kind == ETempoEncodedImageKind::Color;
+		bLabelsPending |= Request.Kind == ETempoEncodedImageKind::Label;
+	}
 	P.bLabelsNeeded = bLabelsPending || GFrameCounter - LastLabelRequestFrame <= static_cast<uint64>(LabelOffDebounceFrames);
 	// Depth and labels need no lighting, so render unlit while nothing asks for color. A capture that
 	// nothing asked anything of keeps its color.
@@ -2380,47 +2738,86 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	const bool bLabelsNeeded = P.bLabelsNeeded;
 	FTempoCustomDepthSkipViewExtension* CustomDepthSkip = GetOrCreateCustomDepthSkipExtension();
 
-	// Build the FTextureRead for the stitched output, sized to the camera's final SizeXY.
-	TMap<uint8, uint8> InstanceToSemanticMap;
-	TSet<uint8> ClassInstanceIds;
-	if (UTempoActorLabeler* Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
+	// The encoded images that this capture has what it takes for. The others wait.
+	TArray<FEncodedImageRequest> EncodedImageRequests;
+	for (int32 Index = 0; Index < PendingEncodedImageRequests.Num();)
 	{
-		InstanceToSemanticMap = Labeler->GetInstanceToSemanticIdMap();
-		ClassInstanceIds = Labeler->GetClassInstanceIds();
+		const ETempoEncodedImageKind Kind = PendingEncodedImageRequests[Index].Kind;
+		if ((Kind == ETempoEncodedImageKind::Color && !P.bColorNeeded)
+			|| (Kind == ETempoEncodedImageKind::Depth && !bDepthEnabled)
+			|| (Kind == ETempoEncodedImageKind::Label && !bLabelsNeeded))
+		{
+			++Index;
+			continue;
+		}
+		EncodedImageRequests.Add(MoveTemp(PendingEncodedImageRequests[Index]));
+		PendingEncodedImageRequests.RemoveAt(Index);
+	}
+
+	// The GPU splits the packed image into what clients are sent, when it can. Then the packed one is read
+	// back only to check the split. With no split, it is read back for the CPU to decode, unless this capture
+	// answers encoded images and nobody has asked for anything else.
+	const TSharedPtr<FTempoCameraSplitRead> SplitRead = MakeSplitRead(P.bColorNeeded, bLabelsNeeded);
+	bool bReadPackedImage = SplitRead ? CVarSplitOnGPU.GetValueOnGameThread() == 2 : EncodedImageRequests.IsEmpty() || bRequestedSinceCapture;
+	if (!SplitRead && !bReadPackedImage)
+	{
+		FScopeLock RequestsLock(&RequestsMutex);
+		bReadPackedImage = GetPendingRequestKinds_Locked() != 0;
 	}
 
 	TSharedPtr<FTextureRead> NewRead;
-	if (bDepthEnabled)
+	if (bReadPackedImage)
 	{
-		NewRead = MakeShared<TTextureRead<FCameraPixelWithDepth>>(
-			SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MinDepth, MaxDepth, MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds),
-			bLabelsNeeded);
-	}
-	else
-	{
-		NewRead = MakeShared<TTextureRead<FCameraPixelNoDepth>>(
-			SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
-			GetComponentTransform(), MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds), bLabelsNeeded);
-	}
-
-	NewRead->bColorRendered = P.bColorNeeded;
-	NewRead->StagingTexture = AcquireNextStagingTexture();
-
-	// The readback watcher reads this off the render thread and launches the decode straight away,
-	// through the camera's handle, instead of leaving it to the render thread's next poll or the game
-	// thread's next send. While a client steps, neither runs until the step it is running ends.
-	NewRead->OnReadCompleteOffRenderThread = [Handle = TWeakPtr<FLaunchHandle>(LaunchHandle)](const TSharedRef<FTextureRead>&)
-	{
-		if (const TSharedPtr<FLaunchHandle> Pinned = Handle.Pin())
+		// Build the FTextureRead for the stitched output, sized to the camera's final SizeXY.
+		TMap<uint8, uint8> InstanceToSemanticMap;
+		TSet<uint8> ClassInstanceIds;
+		if (UTempoActorLabeler* Labeler = GetWorld()->GetSubsystem<UTempoActorLabeler>())
 		{
-			FScopeLock Lock(&Pinned->Lock);
-			if (Pinned->Camera)
-			{
-				Pinned->Camera->LaunchDecodeForCompletedRead_RenderThread();
-			}
+			InstanceToSemanticMap = Labeler->GetInstanceToSemanticIdMap();
+			ClassInstanceIds = Labeler->GetClassInstanceIds();
 		}
-	};
+
+		if (bDepthEnabled)
+		{
+			NewRead = MakeShared<TTextureRead<FCameraPixelWithDepth>>(
+				SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
+				GetComponentTransform(), MinDepth, MaxDepth, MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds),
+				bLabelsNeeded);
+		}
+		else
+		{
+			NewRead = MakeShared<TTextureRead<FCameraPixelNoDepth>>(
+				SizeXY, SequenceId, GetWorld()->GetTimeSeconds(), GetOwnerName(), GetSensorName(),
+				GetComponentTransform(), MoveTemp(InstanceToSemanticMap), MoveTemp(ClassInstanceIds), bLabelsNeeded);
+		}
+
+		NewRead->bColorRendered = P.bColorNeeded;
+		NewRead->StagingTexture = AcquireNextStagingTexture();
+	}
+	if (SplitRead)
+	{
+		SplitRead->bColorRendered = P.bColorNeeded;
+		SplitRead->Packed = NewRead;
+	}
+
+	const TSharedPtr<FTextureRead> QueuedRead = SplitRead ? TSharedPtr<FTextureRead>(SplitRead) : NewRead;
+	if (QueuedRead)
+	{
+		// The readback watcher reads this off the render thread and launches the decode straight away,
+		// through the camera's handle, instead of leaving it to the render thread's next poll or the game
+		// thread's next send. While a client steps, neither runs until the step it is running ends.
+		QueuedRead->OnReadCompleteOffRenderThread = [Handle = TWeakPtr<FLaunchHandle>(LaunchHandle)](const TSharedRef<FTextureRead>&)
+		{
+			if (const TSharedPtr<FLaunchHandle> Pinned = Handle.Pin())
+			{
+				FScopeLock Lock(&Pinned->Lock);
+				if (Pinned->Camera)
+				{
+					Pinned->Camera->LaunchDecodeForCompletedRead_RenderThread();
+				}
+			}
+		};
+	}
 
 	{
 		// SequenceId under the lock: a request can arrive off the game thread (the ROS bridge asks again
@@ -2624,10 +3021,39 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	}
 
 	// Staging copy + fence: lands behind the Canvas stitch in the render-thread FIFO.
-	Sink.Command([NewRead, SharedRTResource]()
+	if (NewRead)
 	{
-		FTextureRead::EnqueueStagingCopy(NewRead, SharedRTResource);
-	});
+		Sink.Command([NewRead, SharedRTResource]()
+		{
+			FTextureRead::EnqueueStagingCopy(NewRead, SharedRTResource);
+		});
+	}
+	if (SplitRead)
+	{
+		Sink.Command([SplitRead, SharedRTResource]()
+		{
+			FTempoCameraSplitRead::EnqueueSplit(SplitRead.ToSharedRef(), SharedRTResource);
+		});
+	}
+	if (!EncodedImageRequests.IsEmpty())
+	{
+		FTempoCameraEncodedImages::FCapture Capture;
+		Capture.Size = SizeXY;
+		// Incremented above.
+		Capture.Header.SequenceId = SequenceId - 1;
+		Capture.Header.CaptureTime = GetWorld()->GetTimeSeconds();
+		Capture.Header.TransmissionTime = Capture.Header.CaptureTime;
+		Capture.Header.OwnerName = GetOwnerName();
+		Capture.Header.SensorName = GetSensorName();
+		Capture.Header.SensorTransform = GetComponentTransform();
+		Capture.bHasDepth = bDepthEnabled;
+		Capture.MinDepth = MinDepth;
+		Capture.MaxDepth = MaxDepth;
+		Sink.Command([EncodedImages = EncodedImages, SharedRTResource, Capture, Requests = MoveTemp(EncodedImageRequests)]() mutable
+		{
+			EncodedImages->Enqueue(SharedRTResource, Capture, MoveTemp(Requests));
+		});
+	}
 
 	// Hand the capture to the video encoder, with the request waiting for it (see FVideoCapture). Queued
 	// behind the RT draws above, so by the time it runs SharedFinalTextureTarget holds this capture, and
@@ -2638,7 +3064,7 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 	{
 		VideoCapture.bUnencoded = true;
 		VideoCapture.SequenceId = SequenceId - 1;
-		VideoCapture.CaptureTime = NewRead->CaptureTime;
+		VideoCapture.CaptureTime = GetWorld()->GetTimeSeconds();
 		FScopeLock VideoStateLock(&VideoStateMutex);
 		VideoCapture.TakeSettings(PendingVideoRequests);
 	}
@@ -2651,7 +3077,10 @@ void UTempoCamera::FinishCapture(FTempoCameraPreparedCapture& P, TempoMultiViewC
 			});
 	});
 
-	TextureReadQueue.Enqueue(MoveTemp(NewRead));
+	if (QueuedRead)
+	{
+		TextureReadQueue.Enqueue(QueuedRead);
+	}
 }
 
 // ------------------------------------------------------------------------------------
