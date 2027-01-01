@@ -368,6 +368,11 @@ committed; fetched.
 - **Render-thread rule**: `OnRenderCompleted` runs on the render thread — never block on a GPU
   fence there (deadlocks). Synchronous waits belong on the game thread via
   `FlushRenderingCommands` (`sensor_readback_thread_model` memory; see `PROGRESS.md`).
+  Nor may it wait for a garbage collection: a purge waits for the render thread with the collector's
+  lock held. So never bind a UObject (`AddUObject`, `AddWeakLambda`) to a delegate broadcast off the
+  game thread, and never `Pin()` a `TWeakObjectPtr` there: both take that lock. Use
+  `FGCScopeTryGuard` and skip the work when it fails, as
+  `UTempoSensorServiceSubsystem::PollReadbacks_RenderThread` does.
 
 ---
 

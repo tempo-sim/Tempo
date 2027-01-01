@@ -142,7 +142,18 @@ void UTempoSensorServiceSubsystem::Initialize(FSubsystemCollectionBase& Collecti
 	// and send all the sensor measurements from the previous frame.
 	FWorldDelegates::OnWorldTickStart.AddUObject(this, &UTempoSensorServiceSubsystem::OnWorldTickStart);
 	FWorldDelegates::OnWorldTickEnd.AddUObject(this, &UTempoSensorServiceSubsystem::OnWorldTickEnd);
-	FCoreDelegates::OnEndFrameRT.AddUObject(this, &UTempoSensorServiceSubsystem::OnRenderFrameCompleted);
+
+	// Not AddUObject: off the game thread, a UObject delegate pins its object before calling it, which
+	// waits for a running garbage collection to end (see PollReadbacks_RenderThread). The list isn't
+	// thread-safe and is broadcast on the render thread, so it is changed there too.
+	FSimpleDelegate EndFrameRTDelegate = FSimpleDelegate::CreateStatic(
+		&UTempoSensorServiceSubsystem::PollReadbacks_RenderThread, TWeakObjectPtr<const UTempoSensorServiceSubsystem>(this));
+	EndFrameRTHandle = EndFrameRTDelegate.GetHandle();
+	ENQUEUE_RENDER_COMMAND(TempoBindReadbackPoll)(
+		[Delegate = MoveTemp(EndFrameRTDelegate)](FRHICommandListImmediate&)
+		{
+			FCoreDelegates::OnEndFrameRT.Add(Delegate);
+		});
 
 	BetweenFramesPollHandle = ATempoWorldSettings::OnBetweenFramesPoll.AddUObject(this, &UTempoSensorServiceSubsystem::OnBetweenFramesPoll);
 }
@@ -152,9 +163,32 @@ void UTempoSensorServiceSubsystem::Deinitialize()
 	Super::Deinitialize();
 
 	ATempoWorldSettings::OnBetweenFramesPoll.Remove(BetweenFramesPollHandle);
+	ENQUEUE_RENDER_COMMAND(TempoUnbindReadbackPoll)(
+		[Handle = EndFrameRTHandle](FRHICommandListImmediate&)
+		{
+			FCoreDelegates::OnEndFrameRT.Remove(Handle);
+		});
 
 	WaitForDecodesInFlight();
 	FTempoServer::Get().DeactivateService<SensorService>();
+}
+
+void UTempoSensorServiceSubsystem::PollReadbacks_RenderThread(TWeakObjectPtr<const UTempoSensorServiceSubsystem> WeakThis)
+{
+	// Never wait for a garbage collection here. One that starts while an earlier one's purge is pending,
+	// as a level load's can, finishes that purge with the collector's lock held, and the purge waits for
+	// the render thread to release the objects' resources: each thread would wait for the other. A poll
+	// skipped for a collection is made up by the next one. Holding the lock keeps a collection from
+	// starting during the poll.
+	const FGCScopeTryGuard GCGuard;
+	if (!GCGuard.LockSucceeded())
+	{
+		return;
+	}
+	if (const UTempoSensorServiceSubsystem* This = WeakThis.Get())
+	{
+		This->OnRenderFrameCompleted();
+	}
 }
 
 void UTempoSensorServiceSubsystem::OnRenderFrameCompleted() const
