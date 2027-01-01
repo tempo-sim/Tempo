@@ -407,7 +407,8 @@ GPU and answers within the same frame. [TempoCarlaBridge](tempo-carla-bridge.md)
 `BeginPlay` and whenever a primitive component registers. It reads the mapping from the
 `SemanticLabelTable` you configure in Project Settings — a `DataTable` of `FSemanticLabel` rows,
 each with a stencil value plus the things that should receive that label. TempoSample's
-`Content/Labels/TempoSampleLabelTable` is a worked example of such a table.
+`Content/Labels/TempoSampleLabelTable` is a worked example of such a table. Without a table,
+only the labels set over the API (below) apply.
 
 Each row matches on six columns, and the most specific match wins:
 
