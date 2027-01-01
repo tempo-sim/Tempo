@@ -184,4 +184,18 @@ bool FTempoCarlaEffectsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTempoCarlaLabelEncodingTest, "Tempo.CarlaBridge.Labels.Encoding", TestFlags)
+bool FTempoCarlaLabelEncodingTest::RunTest(const FString& Parameters)
+{
+	const uint8 Labels[] = { 0, 14, 255, 7 };
+	TStaticArray<uint8, 256> ClassOfLabel(InPlace, 0);
+	ClassOfLabel[0] = 11;
+	ClassOfLabel[14] = 14;
+	ClassOfLabel[255] = 29;
+	TArray<FColor> Pixels;
+	TempoCarlaBridge::EncodeLabelImage(Labels, 2, 2, ClassOfLabel, Pixels);
+	TestTrue(TEXT("the class in red, opaque"), Pixels == TArray<FColor>({ FColor(11, 0, 0), FColor(14, 0, 0), FColor(29, 0, 0), FColor(0, 0, 0) }));
+	return true;
+}
+
 #endif

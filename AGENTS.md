@@ -410,7 +410,7 @@ gRPC. Functional/rendering/agents/ROS layers are still not built.
 |---|---|---|
 | Unit/handedness conversion | `TempoCore/.../Tests/TempoConversionTest.cpp` | `QuantityConverter` factors, vector/rotator/quat handedness, round trips |
 | Camera/lidar lens math | `TempoSensors/.../Tests/TempoLensModelsTest.cpp` | factory, Brown-Conrady/Rational/Kannala-Brandt/Equidistant/Double-Sphere distort↔undistort round trips, focal-length math, KB physical-branch domain + tile-aim determinism |
-| CARLA depth encoding, lidar sweeps and effects | `TempoCarlaBridge/.../Tests/TempoCarlaConversionsTest.cpp` | only built in a CARLA project |
+| CARLA depth and label encoding, lidar sweeps and effects | `TempoCarlaBridge/.../Tests/TempoCarlaConversionsTest.cpp` | only built in a CARLA project |
 | Kinematic motion models | `TempoMovement/.../Tests/TempoKinematicsTest.cpp` | bicycle & unicycle forward (`SimulateMotion`) + inverse (`ComputeNormalizedSteeringForYawRate`) models, saturation, forward/inverse round trip, off-origin `RotationCenter` pivoting |
 
 **Convention for testing UObject components** (see `TempoKinematicsTest.cpp`): a const method

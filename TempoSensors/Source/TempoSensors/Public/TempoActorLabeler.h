@@ -160,6 +160,10 @@ public:
 	// that renders no custom depth of its own, such as fog. Unset if the Actor has not been labeled.
 	TOptional<int32> GetActorLabelValue(const AActor* Actor) const;
 
+	// Labels an Actor's components again, after code has changed their tags. The labeler has no other way
+	// to know: tags change without an event.
+	void OnComponentTagsChanged(AActor* Actor);
+
 protected:
 	void BuildLabelMaps();
 

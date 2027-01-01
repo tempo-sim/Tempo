@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
 
 struct FTempoLidarSegment;
 
@@ -17,6 +18,9 @@ namespace TempoCarlaBridge
 	FColor EncodeDepth(float DepthMeters);
 
 	void EncodeDepthImage(const float* DepthsMeters, int32 Width, int32 Height, TArray<FColor>& PixelsOut);
+
+	// CARLA's semantic segmentation encoding: the class in R.
+	void EncodeLabelImage(const uint8* Labels, int32 Width, int32 Height, const TStaticArray<uint8, 256>& ClassOfLabel, TArray<FColor>& PixelsOut);
 
 	// The part of a lidar's rotation it covers in one tick. CARLA's lidar turns through its horizontal
 	// field of view at its rotation frequency, and each measurement has only the points of its tick.
