@@ -45,6 +45,11 @@ private:
 	bool bOpen = true;
 };
 
+namespace TempoCarlaBridge
+{
+	class FLidarBeamTables;
+}
+
 // CARLA's sensors with Tempo's doing the work. Each derives from the sensor it stands in for: CARLA
 // tells a client how to read a message by the sensor's C++ class, from a list fixed when CARLA is
 // compiled, and these send as the class they derive from. So a client gets the same type of data, from
@@ -147,6 +152,8 @@ public:
 protected:
 	// Degrees into the horizontal field of view.
 	double SweepStart = 0.0;
+
+	TSharedPtr<TempoCarlaBridge::FLidarBeamTables> BeamTables;
 
 	UPROPERTY(VisibleAnywhere, Category="Tempo")
 	TObjectPtr<UTempoCarlaLidarComponent> TempoLidar;

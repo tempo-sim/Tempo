@@ -96,8 +96,9 @@ namespace
 	// A lidar scan being answered, a segment at a time and from any thread.
 	struct FPendingScan
 	{
-		FPendingScan(int32 NumChannels, const TempoCarlaBridge::FLidarSweep& Sweep, const TempoCarlaBridge::FLidarEffects& Effects)
-			: Builder(NumChannels, Sweep, Effects) {}
+		FPendingScan(int32 NumChannels, const TempoCarlaBridge::FLidarSweep& Sweep, const TempoCarlaBridge::FLidarEffects& Effects,
+			const TSharedRef<TempoCarlaBridge::FLidarBeamTables>& BeamTables)
+			: Builder(NumChannels, Sweep, Effects, BeamTables) {}
 
 		FCriticalSection Mutex;
 		TempoCarlaBridge::FLidarSweepBuilder Builder;
@@ -272,6 +273,7 @@ ATempoCarlaLidar::ATempoCarlaLidar(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 	TempoLidar = CreateTempoSensor<UTempoCarlaLidarComponent>(*this, TEXT("TempoLidar"));
+	BeamTables = MakeShared<TempoCarlaBridge::FLidarBeamTables>();
 }
 
 void ATempoCarlaLidar::Set(const FActorDescription& ActorDescription)
@@ -323,7 +325,7 @@ void ATempoCarlaLidar::SendData(const float DeltaTime)
 	// CARLA's intensity is worked out from the distance.
 	Request.bExcludeReflectivities = Effects.bUseCarlaIntensity;
 	Request.Respond = [this, CaptureId = FCaptureId(*this), Context, NumChannels, EndAngle,
-		Scan = MakeShared<FPendingScan>(NumChannels, Sweep, Effects)](const FTempoLidarSegment& Segment, const FTempoMeasurementStatus& Status)
+		Scan = MakeShared<FPendingScan>(NumChannels, Sweep, Effects, BeamTables.ToSharedRef())](const FTempoLidarSegment& Segment, const FTempoMeasurementStatus& Status)
 	{
 		if (!CaptureId.Matches(Segment, Status))
 		{
