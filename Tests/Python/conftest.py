@@ -46,7 +46,7 @@ import pytest
 # covered automatically, and a new repo-side one is added to the set below.
 REPO_SIDE_MODULES = {"test_codegen.py", "test_typed_runtime.py", "test_schema_diff.py",
                      "test_filter_schema.py",
-                     "test_cpp_codegen.py", "test_rust_codegen.py"}
+                     "test_cpp_codegen.py", "test_rust_codegen.py", "test_dotnet.py"}
 
 
 def _generated_client_present():
