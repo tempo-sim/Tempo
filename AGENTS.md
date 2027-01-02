@@ -602,6 +602,8 @@ matrix entry.
 - Client examples → `ExampleClients/`. `ExampleClients/Python/tempo_rerun` holds the shared Rerun
   plumbing (stream pump, loggers with recording taps, layout); `RerunPlayground` and `CitySampleAV`
   (the turnkey CitySample AV-sensor example, and the first example on the reflected API) build on it.
+  `CarlaBenchmark` drives CARLA and Tempo from one client and times both; its method and dated results are in
+  `docs/guides/carla-benchmark.md`. CI can't run it (it needs two CARLA packages and a GPU).
 - Project history → `MIGRATION_v0.1.0.md`, `MIGRATION_v0.3.0.md`, and `docs/migration/`.
 - Work in flight → the top-level `*_PLAN.md` docs (`TYPED_WORLD_API_PLAN.md`).
 - Published documentation → `docs/` (start at `docs/index.md`); `docs/guides/documentation.md`

@@ -126,6 +126,9 @@ From here, [TempoWorld](tempo-world.md) reads and writes any property of any act
 [TempoSensors](tempo-sensors.md) has the measurements CARLA's names don't reach: color, depth, labels and
 boxes from one render, fisheye lenses, and H.264 video.
 
+The [CARLA sensor benchmark](../guides/carla-benchmark.md) is a complete client that uses both APIs, and times the
+same sensors through each.
+
 ### Several servers on one machine
 
 Give each its own CARLA port, as CARLA needs anyway. Tempo's port follows it, 8001 above, so this server's
