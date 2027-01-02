@@ -9,12 +9,17 @@
 #include "TempoCarlaMacros.h"
 #include "Carla/Sensor/LidarDescription.h"
 #include "Carla/Sensor/SceneCaptureSensor.h"
-#include "Carla/Sensor/UE4_Overridden/SceneCaptureComponent2D_CARLA.h"
+#include "Carla/Sensor/SceneCaptureSensor_WideAngleLens.h"
 
+#include "Curves/CurveFloat.h"
+#include "HAL/IConsoleManager.h"
 #include "UObject/UnrealType.h"
 
 namespace
 {
+	// The most a fisheye TempoCamera can take, in degrees.
+	constexpr float MaxFisheyeFOV = 240.0f;
+
 	// Copies every setting From overrides to To. Neither the other settings nor the blendable materials
 	// are copied: CARLA draws its lens distortion with one, and Tempo's cameras have materials of their own.
 	void MergePostProcessOverrides(const FPostProcessSettings& From, FPostProcessSettings& To)
@@ -35,6 +40,32 @@ namespace
 			}
 		}
 	}
+
+	// A camera that stitches several views meters them together as histogram auto exposure does, and has no
+	// manual mode. A range of a single brightness, the one manual exposure would take for white, is the same.
+	void ReplaceManualExposure(FPostProcessSettings& Settings)
+	{
+		if (!Settings.bOverride_AutoExposureMethod || Settings.AutoExposureMethod != AEM_Manual)
+		{
+			return;
+		}
+		// The engine's CalculateManualAutoExposure.
+		const float EV100 = Settings.AutoExposureApplyPhysicalCameraExposure
+			? FMath::Log2(FMath::Square(Settings.DepthOfFieldFstop) * Settings.CameraShutterSpeed * 100.0f / FMath::Max(1.0f, Settings.CameraISO)) : 0.0f;
+		static const auto* const ExtendedRange = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.DefaultFeature.AutoExposure.ExtendDefaultLuminanceRange"));
+		const float Brightness = ExtendedRange && ExtendedRange->GetValueOnGameThread() != 0 ? EV100 : FMath::Exp2(EV100);
+		Settings.AutoExposureMethod = AEM_Histogram;
+		Settings.bOverride_AutoExposureMinBrightness = true;
+		Settings.AutoExposureMinBrightness = Brightness;
+		Settings.bOverride_AutoExposureMaxBrightness = true;
+		Settings.AutoExposureMaxBrightness = Brightness;
+		// The engine ignores bias curves in manual mode. One that is always zero does too, where none at all
+		// would leave the level's in place.
+		UCurveFloat* const NoBias = NewObject<UCurveFloat>(GetTransientPackage(), NAME_None, RF_Transient);
+		NoBias->FloatCurve.AddKey(0.0f, 0.0f);
+		Settings.bOverride_AutoExposureBiasCurve = true;
+		Settings.AutoExposureBiasCurve = NoBias;
+	}
 }
 
 void UTempoCarlaCameraComponent::Configure(const ASceneCaptureSensor& Sensor)
@@ -43,18 +74,56 @@ void UTempoCarlaCameraComponent::Configure(const ASceneCaptureSensor& Sensor)
 	FOVAngle = Sensor.GetFOVAngle();
 }
 
-void UTempoCarlaCameraComponent::ApplyPostProcess(const ASceneCaptureSensor& Sensor)
+const TCHAR* UTempoCarlaCameraComponent::Configure(const ASceneCaptureSensor_WideAngleLens& Sensor)
 {
-	const USceneCaptureComponent2D* const CarlaCapture = Sensor.GetCaptureComponent();
-	if (CarlaCapture && Sensor.ArePostProcessingEffectsEnabled() && GetDefault<UTempoCarlaBridgeSettings>()->GetUseCarlaPostProcess())
+	if (Sensor.GetCameraModel() != ECameraModel::Equidistant)
 	{
-		const FPostProcessSettings& CarlaSettings = CarlaCapture->PostProcessSettings;
+		return TEXT("its camera_model is not equidistant");
+	}
+	if (Sensor.HasExplicitLensIntrinsics())
+	{
+		return TEXT("it sets fx");
+	}
+	if (Sensor.GetFOVMaskEnable())
+	{
+		return TEXT("it sets fov_mask");
+	}
+	if (Sensor.GetRenderEquirectangular() || Sensor.GetRenderPerspective())
+	{
+		return TEXT("it sets equirectangular or perspective");
+	}
+	// Pixels per radian. CARLA works it out from its fov attribute, which it takes as the angle down the image.
+	const float FocalLength = Sensor.GetFocalLength();
+	if (!(FocalLength > 0.0f))
+	{
+		return TEXT("it has no focal length");
+	}
+	SizeXY = FIntPoint(static_cast<int32>(Sensor.GetImageWidth()), static_cast<int32>(Sensor.GetImageHeight()));
+	FOVAngle = FMath::RadiansToDegrees(SizeXY.X / FocalLength);
+	if (FMath::Max(FOVAngle, FMath::RadiansToDegrees(SizeXY.Y / FocalLength)) > MaxFisheyeFOV)
+	{
+		return TEXT("its field of view is over 240 degrees");
+	}
+	// Equidistant, with the coefficients at zero.
+	LensParameters = FTempoLensParameters();
+	LensParameters.LensModel = ETempoLensModel::KannalaBrandt;
+	return nullptr;
+}
+
+void UTempoCarlaCameraComponent::ApplyPostProcess(const FPostProcessSettings& CarlaSettings)
+{
+	if (GetDefault<UTempoCarlaBridgeSettings>()->GetUseCarlaPostProcess())
+	{
 		MergePostProcessOverrides(CarlaSettings, PostProcessSettings);
 		// Tempo's cameras meter exposure from a brighter part of the image than Unreal's default, which is
 		// what CARLA's use unless they say otherwise. Left as it is, the image comes out about a stop darker
 		// than CARLA's with the same exposure settings.
 		PostProcessSettings.bOverride_AutoExposureLowPercent = CarlaSettings.bOverride_AutoExposureLowPercent;
 		PostProcessSettings.bOverride_AutoExposureHighPercent = CarlaSettings.bOverride_AutoExposureHighPercent;
+		if (LensParameters.IsFisheye())
+		{
+			ReplaceManualExposure(PostProcessSettings);
+		}
 	}
 }
 
@@ -69,7 +138,7 @@ bool UTempoCarlaCameraComponent::SeesSameAs(const UTempoCarlaCameraComponent& Ot
 	constexpr double MaxAngle = 1e-5;
 	const FTransform& Transform = GetComponentTransform();
 	const FTransform& OtherTransform = Other.GetComponentTransform();
-	return SizeXY == Other.SizeXY && FOVAngle == Other.FOVAngle
+	return SizeXY == Other.SizeXY && FOVAngle == Other.FOVAngle && LensParameters.LensModel == Other.LensParameters.LensModel
 		&& Transform.GetLocation().Equals(OtherTransform.GetLocation(), MaxDistance)
 		&& Transform.GetRotation().AngularDistance(OtherTransform.GetRotation()) < MaxAngle;
 }

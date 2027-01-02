@@ -128,7 +128,7 @@ Console variables, not Project Settings: set them under `[SystemSettings]` in
 
 | Setting | Type | Default | What it does |
 |---|---|---|---|
-| `bReplaceCarlaSensors` | `bool` | `false` | Whether CARLA's `sensor.camera.rgb`, `sensor.camera.depth`, `sensor.camera.semantic_segmentation` and `sensor.lidar.ray_cast` spawn [Tempo's sensors](../plugins/tempo-carla-bridge.md). Read as a map loads. Also `-TempoCarlaReplaceSensors` on the command line. |
+| `bReplaceCarlaSensors` | `bool` | `false` | Whether CARLA's `sensor.camera.rgb`, `sensor.camera.depth`, `sensor.camera.semantic_segmentation`, any of those with `_fisheye`, and `sensor.lidar.ray_cast` spawn [Tempo's sensors](../plugins/tempo-carla-bridge.md). Read as a map loads. Also `-TempoCarlaReplaceSensors` on the command line. |
 | `bUseCarlaPostProcess` | `bool` | `true` | Whether cameras take the CARLA sensor's exposure, tone and other post-process settings rather than Tempo's. |
 | `bShareCameraRenders` | `bool` | `true` | Whether depth and semantic segmentation cameras take their images from the render of a camera with the same pose, image size and field of view. |
 | `bUseCarlaLabels` | `bool` | `true` | Whether the first semantic segmentation camera gives every Tempo sensor CARLA's classes and IDs, in place of the project's label table. |

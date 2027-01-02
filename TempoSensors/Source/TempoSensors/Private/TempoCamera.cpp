@@ -2363,8 +2363,8 @@ bool UTempoCamera::PrepareCapture(FTempoCameraPreparedCapture& P)
 	}
 	bWasSingleTileFastPath = bSingleTileFastPath;
 
-	// With depth on, the two paths use different materials. The one a tile was set up with can be the
-	// other path's: which path renders depends on every tile.
+	// The two paths use different materials. The one a tile was set up with can be the other path's: which
+	// path renders depends on every tile.
 	for (FTempoCameraTile& Tile : Tiles)
 	{
 		if (Tile.bActive && Tile.PostProcessMaterialInstance && Tile.PostProcessMaterialInstance->Parent != GetTileMaterial(bDepthEnabled))
@@ -3426,11 +3426,13 @@ void UTempoCamera::RebuildResolveMaps()
 UMaterialInterface* UTempoCamera::GetTileMaterial(bool bTileDepthEnabled) const
 {
 	const UTempoSensorsSettings* Settings = GetDefault<UTempoSensorsSettings>();
-	if (!bTileDepthEnabled)
+	if (!IsSingleTileFastPath())
 	{
-		return Settings->GetCameraPostProcessMaterialNoDepth();
+		// With or without depth: this is the one that replaces the tonemapper. The others run after it, and
+		// in the HDR atlas it changes the color before the proxy capture tonemaps the stitched image.
+		return Settings->GetCameraPostProcessMaterialWithDepth();
 	}
-	return IsSingleTileFastPath() ? Settings->GetCameraPostProcessMaterialWithDepthDirect() : Settings->GetCameraPostProcessMaterialWithDepth();
+	return bTileDepthEnabled ? Settings->GetCameraPostProcessMaterialWithDepthDirect() : Settings->GetCameraPostProcessMaterialNoDepth();
 }
 
 void UTempoCamera::SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEnabled)
@@ -3441,7 +3443,7 @@ void UTempoCamera::SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEn
 	UMaterialInterface* TargetMat = GetTileMaterial(bTileDepthEnabled);
 	if (!TargetMat)
 	{
-		UE_LOG(LogTempoSensors, Error, TEXT("The camera's post process material %s depth is not set in TempoSensors settings"), bTileDepthEnabled ? TEXT("with") : TEXT("without"));
+		UE_LOG(LogTempoSensors, Error, TEXT("The camera's post process material %s depth is not set in TempoSensors settings"), bTileDepthEnabled || !IsSingleTileFastPath() ? TEXT("with") : TEXT("without"));
 		return;
 	}
 
@@ -3455,7 +3457,8 @@ void UTempoCamera::SetTileDepthEnabled(FTempoCameraTile& Tile, bool bTileDepthEn
 		UTempoSceneCaptureComponent2D::ApplyDistortionMapToMaterial(Tile.PostProcessMaterialInstance, Tile.DistortionMap);
 	}
 
-	if (bTileDepthEnabled)
+	// The multi-tile path's material packs depth whether or not anything reads it.
+	if (bTileDepthEnabled || !IsSingleTileFastPath())
 	{
 		Tile.MinDepth = GEngine->NearClipPlane;
 		Tile.MaxDepth = TempoSensorsSettings->GetMaxCameraDepth();

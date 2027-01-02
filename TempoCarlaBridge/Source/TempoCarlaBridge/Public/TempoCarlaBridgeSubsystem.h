@@ -9,7 +9,6 @@
 
 #include "TempoCarlaBridgeSubsystem.generated.h"
 
-class ASceneCaptureSensor;
 class ASensor;
 class ATempoCarlaSensorFactory;
 class UTempoCarlaCameraComponent;
@@ -28,8 +27,8 @@ public:
 	void OnCaptureTriggered(const ASensor& Sensor);
 
 	// A camera is here from when it begins play until it ends play.
-	void AddCamera(ASceneCaptureSensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor);
-	void RemoveCamera(const ASceneCaptureSensor& Sensor);
+	void AddCamera(ASensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor);
+	void RemoveCamera(const ASensor& Sensor);
 
 	// The camera whose render has what Camera, of a sensor that does not read color, would see in this
 	// tick: Camera itself if no other does.
@@ -48,7 +47,7 @@ public:
 private:
 	struct FCamera
 	{
-		TWeakObjectPtr<ASceneCaptureSensor> Sensor;
+		TWeakObjectPtr<ASensor> Sensor;
 		TWeakObjectPtr<UTempoCarlaCameraComponent> Component;
 		bool bColor = false;
 	};

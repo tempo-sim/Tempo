@@ -8,9 +8,12 @@
 #include "TempoCarlaMacros.h"
 
 #include "Carla/Sensor/DepthCamera.h"
+#include "Carla/Sensor/DepthCamera_WideAngleLens.h"
 #include "Carla/Sensor/RayCastLidar.h"
 #include "Carla/Sensor/SceneCaptureCamera.h"
+#include "Carla/Sensor/SceneCaptureCamera_WideAngleLens.h"
 #include "Carla/Sensor/SemanticSegmentationCamera.h"
+#include "Carla/Sensor/SemanticSegmentationCamera_WideAngleLens.h"
 
 #include "TempoCarlaSensors.generated.h"
 
@@ -75,9 +78,6 @@ protected:
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
 
 	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
-
-	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
-	TArray<FColor> Pixels;
 };
 
 // sensor.camera.tempo_depth
@@ -123,6 +123,87 @@ protected:
 
 	UPROPERTY(VisibleAnywhere, Category="Tempo")
 	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
+
+	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+
+	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
+	TArray<FColor> Pixels;
+};
+
+// sensor.camera.tempo_rgb_fisheye
+UCLASS()
+class TEMPOCARLABRIDGE_API ATempoCarlaFisheyeCamera : public ASceneCaptureCamera_WideAngleLens
+{
+	GENERATED_BODY()
+
+public:
+	ATempoCarlaFisheyeCamera(const FObjectInitializer& ObjectInitializer);
+
+	virtual void Set(const FActorDescription& ActorDescription) override;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds) override;
+
+	UPROPERTY(VisibleAnywhere, Category="Tempo")
+	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
+
+	// Whether its lens is one that Tempo has. If not, CARLA renders it, as if this were CARLA's sensor.
+	bool bTempoRenders = false;
+
+	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+};
+
+// sensor.camera.tempo_depth_fisheye
+UCLASS()
+class TEMPOCARLABRIDGE_API ATempoCarlaFisheyeDepthCamera : public ADepthCamera_WideAngleLens
+{
+	GENERATED_BODY()
+
+public:
+	ATempoCarlaFisheyeDepthCamera(const FObjectInitializer& ObjectInitializer);
+
+	virtual void Set(const FActorDescription& ActorDescription) override;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds) override;
+
+	UPROPERTY(VisibleAnywhere, Category="Tempo")
+	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
+
+	// Whether its lens is one that Tempo has. If not, CARLA renders it, as if this were CARLA's sensor.
+	bool bTempoRenders = false;
+
+	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
+
+	// The encoded image, kept to avoid allocating one each tick. Only touched inside Receiver->Receive.
+	TArray<FColor> Pixels;
+};
+
+// sensor.camera.tempo_semantic_segmentation_fisheye
+UCLASS()
+class TEMPOCARLABRIDGE_API ATempoCarlaFisheyeSemanticSegmentationCamera : public ASemanticSegmentationCamera_WideAngleLens
+{
+	GENERATED_BODY()
+
+public:
+	ATempoCarlaFisheyeSemanticSegmentationCamera(const FObjectInitializer& ObjectInitializer);
+
+	virtual void Set(const FActorDescription& ActorDescription) override;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PostPhysTick(UWorld* World, ELevelTick TickType, float DeltaSeconds) override;
+
+	UPROPERTY(VisibleAnywhere, Category="Tempo")
+	TObjectPtr<UTempoCarlaCameraComponent> TempoCamera;
+
+	// Whether its lens is one that Tempo has. If not, CARLA renders it, as if this were CARLA's sensor.
+	bool bTempoRenders = false;
 
 	TSharedRef<FTempoCarlaReceiver> Receiver = MakeShared<FTempoCarlaReceiver>();
 

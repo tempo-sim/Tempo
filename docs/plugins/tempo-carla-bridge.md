@@ -15,6 +15,9 @@ of data. The rest of Tempo comes with it, so the same running simulator also ans
 | `sensor.camera.tempo_rgb` | `sensor.camera.rgb` | `carla.Image` |
 | `sensor.camera.tempo_depth` | `sensor.camera.depth` | `carla.Image`, in CARLA's depth encoding |
 | `sensor.camera.tempo_semantic_segmentation` | `sensor.camera.semantic_segmentation` | `carla.Image`, with CARLA's class in the red channel |
+| `sensor.camera.tempo_rgb_fisheye` | `sensor.camera.rgb_fisheye` | `carla.Image` |
+| `sensor.camera.tempo_depth_fisheye` | `sensor.camera.depth_fisheye` | `carla.Image`, in CARLA's depth encoding |
+| `sensor.camera.tempo_semantic_segmentation_fisheye` | `sensor.camera.semantic_segmentation_fisheye` | `carla.Image`, with CARLA's class in the red channel |
 | `sensor.lidar.tempo` | `sensor.lidar.ray_cast` | `carla.LidarMeasurement` |
 
 Tempo's lidar measures what the renderer draws, so it sees rendered geometry, where CARLA's traces rays
@@ -75,7 +78,7 @@ camera.listen(lambda image: image.save_to_disk("out/%06d.png" % image.frame))
 Or change nothing in the client, and have CARLA's names give Tempo's sensors, with
 **Project Settings → Plugins → Tempo Carla Bridge → Replace Carla Sensors**, or for one run with
 `-TempoCarlaReplaceSensors` on the simulator's command line. Clients that list blueprints then see each
-of the four names once, as before.
+of the seven names once, as before.
 
 In synchronous mode a tick's data is captured and sent in that tick, with that tick's frame number, as
 CARLA's is. In asynchronous mode it is sent when the GPU finishes it, some frames later, with the frame
@@ -86,10 +89,10 @@ number and transform it was captured at.
 
 ### Color, depth and labels from one render
 
-Give a color, a depth and a semantic segmentation camera the same transform, image size and `fov`, and
-they share one render, where CARLA renders the scene once for each. There is nothing to turn on. Each
-sensor still sends its own images, to its own listeners, and any of them can be spawned or destroyed at
-any time. The color camera, if there is one, is the one that renders. **Share Camera Renders** in the
+Give a color, a depth and a semantic segmentation camera, or their fisheyes, the same transform, image
+size and lens, and they share one render, where CARLA renders the scene once for each. There is nothing to
+turn on. Each sensor still sends its own images, to its own listeners, and any of them can be spawned or
+destroyed at any time. The color camera, if there is one, is the one that renders. **Share Camera Renders** in the
 settings turns this off.
 
 ### Labels
@@ -172,6 +175,15 @@ Fixed Step, needs Tempo's world settings class, and CARLA's maps have their own.
 - The images are not pixel-identical. Tempo has render settings of its own, and its labels and depth
   follow the color image's antialiasing jitter, so they differ from CARLA's by up to a pixel at edges.
 
+**Fisheye cameras**
+
+- Tempo renders those with `camera_model` set to `equidistant` and the lens given by `fov`, which CARLA
+  takes as the angle down the image, or by `focal_length`. CARLA renders any other, with a warning in the
+  log: another `camera_model`, or `fx`, `fov_mask`, `equirectangular` or `perspective` set, or a field of
+  view over 240 degrees.
+- Tempo draws up to 120 degrees in one view and more in two to a side, where CARLA draws five or six
+  faces of a cube. `face_size` is ignored.
+
 **Lidar**
 
 - It honors every attribute of the point pattern, plus `atmosphere_attenuation_rate`, the three
@@ -190,4 +202,5 @@ Fixed Step, needs Tempo's world settings class, and CARLA's maps have their own.
 **All of them**
 
 - They do not publish on CARLA's native ROS 2 interface, and are not supported in CARLA's multi-GPU mode.
-- Instance segmentation, semantic lidar and wide-angle cameras are CARLA's, unchanged.
+- Instance segmentation, semantic lidar and the other wide-angle cameras, such as `sensor.camera.rt_fisheye`,
+  are CARLA's, unchanged.
