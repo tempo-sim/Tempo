@@ -1503,6 +1503,66 @@ def test_color_is_the_same_with_and_without_a_label_stream(camera_rig, labeled_s
     )
 
 
+@pytest.fixture
+def wide_camera(camera_rig):
+    """Yield (owner, sensor) for a fisheye beside the rig's camera, wide enough to take several renders."""
+    owner, _ = camera_rig
+    name = tw.add_component(component_type="TempoCamera", actor=owner, name="WideTestCamera").name
+    try:
+        tw.set_property(actor=owner, component=name, property="LensParameters.LensModel", value=WorldControl.Value(enum_value="KannalaBrandt"))
+        tw.set_property(actor=owner, component=name, property="FOVAngle", value=WorldControl.Value(float_value=170.0))
+        yield owner, name
+    finally:
+        tw.destroy_component(actor=owner, component=name)
+
+
+def test_a_wide_cameras_color_is_the_same_with_and_without_depth(wide_camera, fixed_step):
+    """A camera stitched from several renders must expose color alone as it does color with depth.
+
+    The two used to render with different materials, one of which let the engine tonemap the image
+    before it was stitched and tonemapped again. Auto exposure makes up for a difference in
+    brightness, so hold the exposure still to see one."""
+    owner, sensor = wide_camera
+    count = 4
+
+    async def run():
+        color_stream = ts.stream_color_images(owner=owner, sensor=sensor).__aiter__()
+        depth_stream = ts.stream_depth_images(owner=owner, sensor=sensor).__aiter__()
+
+        async def read_depth():
+            async for _ in depth_stream:
+                pass
+
+        async def hold(setting, **value):
+            await tw.set_property(actor=owner, component=sensor, property="PostProcessSettings." + setting, value=WorldControl.Value(**value))
+
+        depth_reader = asyncio.ensure_future(read_depth())
+        try:
+            # Let the exposure adapt, then stop it.
+            await _settle_reading(color_stream, 40)
+            for direction in ("Up", "Down"):
+                await hold(f"bOverride_AutoExposureSpeed{direction}", bool_value=True)
+                await hold(f"AutoExposureSpeed{direction}", float_value=0.0001)
+            await _settle_reading(color_stream, 5)
+            with_depth = await _step_reading(color_stream, count)
+            await _close(depth_stream, depth_reader)
+            # Past where the camera turns depth off.
+            await _settle_reading(color_stream, DEBOUNCE_FRAMES + 30)
+            return with_depth, await _step_reading(color_stream, count)
+        finally:
+            await _close(depth_stream, depth_reader)
+            await _close(color_stream)
+
+    def brightness(images):
+        return statistics.mean(statistics.mean(image.data[::31]) for image in images)
+
+    with_depth, alone = (brightness(images) for images in asyncio.run(run()))
+    assert 20.0 < with_depth < 235.0, f"the image is too dark or too bright to compare ({with_depth:.1f} of 255)"
+    assert abs(alone - with_depth) < 0.05 * with_depth, (
+        f"with the exposure held still, color averages {alone:.1f} alone and {with_depth:.1f} with depth"
+    )
+
+
 async def _collect_segments(stream, into):
     """Append what a delivery and label check needs of each segment `stream` delivers to `into`."""
     async for segment in stream:

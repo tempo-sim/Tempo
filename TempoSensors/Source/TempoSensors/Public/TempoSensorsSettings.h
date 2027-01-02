@@ -121,11 +121,13 @@ private:
 	UPROPERTY(EditAnywhere, Config, Category="Labels", meta=(EditCondition="LabelType != ELabelType::Semantic"))
 	bool bInstantaneouslyUniqueInstanceLabels = false;
 
-	// The post process material that should be used by TempoCamera when not capturing the depth image.
+	// The post process material that should be used by TempoCamera when not capturing the depth image on the
+	// single-tile fast path. Runs after tonemapping.
 	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=( AllowedClasses="/Script/Engine.BlendableInterface", Keywords="PostProcess" ))
 	TSoftObjectPtr<UMaterialInterface> CameraPostProcessMaterialNoDepth;
 
-	// The post process material that should be used by TempoCamera when capturing the depth image.
+	// The post process material that should be used by TempoCamera on the multi-tile path, whether or not it
+	// is capturing the depth image. Must replace the tonemapper: the stitched image is tonemapped later.
 	UPROPERTY(EditAnywhere, Config, Category="Advanced", meta=( AllowedClasses="/Script/Engine.BlendableInterface", Keywords="PostProcess" ))
 	TSoftObjectPtr<UMaterialInterface> CameraPostProcessMaterialWithDepth;
 
