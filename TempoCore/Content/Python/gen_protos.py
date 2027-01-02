@@ -175,7 +175,9 @@ class ProtoGenerator:
             raise RuntimeError(f"dotnet executable not found in {dotnet_dir}")
         
         if system == "Windows":
-            return dotnets[0]
+            # An engine built from source has both architectures, and an installed one only x64.
+            arch = "win-arm64" if platform.machine().lower() in ["arm64", "aarch64"] else "win-x64"
+            return next((d for d in dotnets if arch in d.parts), dotnets[0])
         
         # On Mac/Linux, find the appropriate architecture
         machine = platform.machine().lower()
