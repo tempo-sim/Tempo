@@ -23,6 +23,22 @@ function Status($text) {
     if ($text -notlike 'ok*') { Start-ScheduledTask -TaskPath '\TempoCI\' -TaskName 'Daily' -ErrorAction SilentlyContinue }
 }
 
+# Have winget unpack archives with tar. With its default, the Windows Shell, every upgrade of uv run as
+# SYSTEM failed with "Failed to extract the contents of the archive" (uv is the one package here that is a
+# zip). The setting lives in the running user's settings file, whose place winget itself reports. Only
+# SYSTEM's is written: nothing but this script uses it, and a person's own settings are theirs.
+function Use-TarExtraction($winget) {
+    if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return }
+    try {
+        $file = (& $winget settings export --disable-interactivity | Out-String | ConvertFrom-Json).userSettingsFile
+        if (-not $file) { throw 'winget did not say where its settings are' }
+        New-Item -ItemType Directory -Force (Split-Path $file) -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath $file -Encoding ASCII -ErrorAction Stop `
+            -Value '{ "installBehavior": { "archiveExtractionMethod": "tar" } }'
+        Log "update: winget extracts with tar ($file)"
+    } catch { Log "update: could not set winget's extraction method: $_" }
+}
+
 $waited = 0
 while (Get-Process -Name 'Runner.Worker' -ErrorAction SilentlyContinue) {
     if ($waited -ge $MaxWaitMinutes) {
@@ -46,6 +62,7 @@ try {
     if (-not $winget) {
         $failures += 'winget (not found)'
     } else {
+        Use-TarExtraction $winget
         foreach ($id in $Packages) {
             Log "update: winget upgrade $id"
             & $winget upgrade --id $id --exact --silent --scope machine --disable-interactivity `
