@@ -122,6 +122,19 @@ def host_platform_name() -> str:
     raise RuntimeError(f"Unsupported host platform for C++ API build: {system}")
 
 
+def client_archives(lib_dir):
+    """The archives gen_cpp_api.py builds into lib_dir, without the reflected API's beside them.
+
+    build_cpp_classes.py puts that one there at package time, after this prebuild step has recorded
+    its outputs. Counted among them, it made every package invalidate the next build's cache wherever
+    the archiver writes timestamps (MSVC, Mac), and regenerating the client rewrites the headers that
+    all of the reflected API's sources include, so those were recompiled every time too.
+    """
+    lib_dir = Path(lib_dir)
+    return [path for pattern in ("*.a", "*.lib") for path in sorted(lib_dir.glob(pattern))
+            if "tempo_reflected" not in path.name]
+
+
 def cpp_compiler_args():
     """CMake arguments choosing the compiler every C++ client build here uses.
 

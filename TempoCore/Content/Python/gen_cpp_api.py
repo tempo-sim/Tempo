@@ -21,7 +21,7 @@ from pathlib import Path
 import google.protobuf.descriptor as gpd
 import jinja2
 
-from gen_naming import cmake_build, cpp_compiler_args, host_platform_name
+from gen_naming import client_archives, cmake_build, cpp_compiler_args, host_platform_name
 from gen_common import (
     INFRA_PACKAGE,
     gather_enums,
@@ -1044,7 +1044,7 @@ def main():
 
     api_dir = plugin_root / "Content/Cpp/API"
     lib_dir = api_dir / "lib" / host_platform_name()
-    archive_paths = list(lib_dir.glob("*.a")) + list(lib_dir.glob("*.lib"))
+    archive_paths = client_archives(lib_dir)
 
     cache = PrebuildCache(plugin_root / ".tempo_prebuild_cache.json")
     inputs = _collect_inputs(plugin_root)
@@ -1057,7 +1057,7 @@ def main():
     generator.run()
 
     # Re-collect outputs after the build
-    archive_paths = list(lib_dir.glob("*.a")) + list(lib_dir.glob("*.lib"))
+    archive_paths = client_archives(lib_dir)
     if not archive_paths:
         raise RuntimeError(f"No archive at {lib_dir} after generation.")
     cache.update("gen_cpp_api", inputs, archive_paths)
