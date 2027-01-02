@@ -315,7 +315,7 @@ void UTempoSceneCaptureComponent2D::EnsureRayTracingReadbackBuffersExpanded(FSce
 // while its copy is in flight). Expanding the ring does not help here: the whole ring is deleted, so a
 // ring of 128 just means 128 deletions instead of 4.
 //
-// Verified against 5.7. bUsedThisFrame is engine-private state; re-diff FRayTracingScene on any engine
+// Verified against 5.7 and 5.9. bUsedThisFrame is engine-private state; re-diff FRayTracingScene on any engine
 // bump (a rename surfaces as a compile error here, not as silent breakage).
 void UTempoSceneCaptureComponent2D::PinRayTracingSceneUsedThisFrame(FSceneInterface* Scene)
 {

@@ -6,6 +6,7 @@
 #include "MassTrafficVehicleVisualizationProcessor.h"
 #include "MassTrafficSubsystem.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "MassEntityManager.h"
 #include "MassExecutionContext.h"
 #include "VisualLogger/VisualLogger.h"
@@ -73,7 +74,7 @@ void UMassTrafficParkedVehicleUpdateCustomVisualizationProcessor::Execute(FMassE
 	// total custom data count (e.g: 7 traffic + 0 parked)
 	EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
-			UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+			UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>());
 			check(RepresentationSubsystem);
 			FMassInstancedStaticMeshInfoArrayView ISMInfo = RepresentationSubsystem->GetMutableInstancedStaticMeshInfos();
 

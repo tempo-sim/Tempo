@@ -37,13 +37,13 @@
 	],
 	"PreBuildSteps": {
 		"Win64": [
-			"\"$(EngineDir)\\Binaries\\ThirdParty\\Python3\\Win64\\python.exe\" \"$(PluginDir)\\Content\\Python\\gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
+			"call \"$(PluginDir)\\..\\TempoCore\\Scripts\\EnginePython.bat\" \"$(EngineDir)\" \"$(PluginDir)\\Content\\Python\\gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
 		],
 		"Mac": [
-			"\"$(EngineDir)/Binaries/ThirdParty/Python3/Mac/bin/python3\" \"$(PluginDir)/Content/Python/gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
+			"\"$(PluginDir)/../TempoCore/Scripts/EnginePython.sh\" \"$(EngineDir)\" \"$(PluginDir)/Content/Python/gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
 		],
 		"Linux": [
-			"\"$(EngineDir)/Binaries/ThirdParty/Python3/Linux/bin/python3\" \"$(PluginDir)/Content/Python/gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
+			"\"$(PluginDir)/../TempoCore/Scripts/EnginePython.sh\" \"$(EngineDir)\" \"$(PluginDir)/Content/Python/gen_engine_derived.py\" \"$(EngineDir)\" \"$(PluginDir)\""
 		]
 	}
 }

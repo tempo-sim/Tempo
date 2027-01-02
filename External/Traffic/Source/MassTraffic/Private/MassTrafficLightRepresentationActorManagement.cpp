@@ -6,6 +6,7 @@
 #include "MassEntityManager.h"
 #include "MassEntityView.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "MassRepresentationTypes.h"
 #include "MassTrafficLights.h"
 #include "Components/StaticMeshComponent.h"
@@ -20,7 +21,7 @@ EMassActorSpawnRequestAction  UMassTrafficLightRepresentationActorManagement::On
 
 	const FMassEntityView IntersectionMassEntityView(*EntityManager, MassActorSpawnRequest.MassAgent);
 
-	UMassRepresentationSubsystem* RepresentationSubsystem = IntersectionMassEntityView.GetSharedFragmentData<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+	UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(IntersectionMassEntityView.GetSharedFragmentData<FMassRepresentationSubsystemSharedFragment>());
 	check(RepresentationSubsystem);
 
 	const FMassInstancedStaticMeshInfoArrayView ISMInfo = RepresentationSubsystem->GetMutableInstancedStaticMeshInfos();

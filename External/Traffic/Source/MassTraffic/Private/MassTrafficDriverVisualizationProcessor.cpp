@@ -14,6 +14,7 @@
 #include "MassExecutionContext.h"
 #include "MassRepresentationFragments.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 
@@ -83,7 +84,7 @@ void UMassTrafficDriverVisualizationProcessor::Execute(FMassEntityManager& Entit
 	EntityQuery_Conditional.ForEachEntityChunk(Context, [&, this](FMassExecutionContext& QueryContext)
 	{
 		// Get mutable ISMInfos to append instances & custom data to
-		UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+		UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(Context.GetMutableSharedFragment<FMassRepresentationSubsystemSharedFragment>());
 		check(RepresentationSubsystem);
 		FMassInstancedStaticMeshInfoArrayView ISMInfo = RepresentationSubsystem->GetMutableInstancedStaticMeshInfos();
 

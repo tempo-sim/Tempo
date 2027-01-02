@@ -7,6 +7,7 @@
 #include "MassActorSubsystem.h"
 #include "MassLODCollectorProcessor.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "VisualLogger/VisualLogger.h"
 #include "Components/MeshComponent.h"
 
@@ -132,7 +133,7 @@ void UMassTrafficLightUpdateCustomVisualizationProcessor::Execute(FMassEntityMan
 		// Visualize entities
 		EntityQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext& Context)
 		{
-			UMassRepresentationSubsystem* RepresentationSubsystem = Context.GetSharedFragment<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+			UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(Context.GetSharedFragment<FMassRepresentationSubsystemSharedFragment>());
 			check(RepresentationSubsystem);
 			FMassInstancedStaticMeshInfoArrayView ISMInfo = RepresentationSubsystem->GetMutableInstancedStaticMeshInfos();
 

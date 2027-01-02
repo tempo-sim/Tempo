@@ -26,6 +26,13 @@
           "EngineVersions": [
             "5.7.4 and 5.8.2 as modified by Tempo v0.3.1"
           ]
+        },
+        {
+          "SourceSHA256": "8949ca0922cbf411e9794bc71112cd23b18f557d02488497788f017c336dae69",
+          "File": "ZoneShapeUtilities.cpp.8949ca0922cb.edits",
+          "EngineVersions": [
+            "5.9.0"
+          ]
         }
       ]
     },
@@ -54,6 +61,13 @@
           "EngineVersions": [
             "5.7.4 and 5.8.2 as modified by Tempo v0.3.1"
           ]
+        },
+        {
+          "SourceSHA256": "74e9b4498de2038d2f7cba7a5068f43e6dddf37e4f55d7f611c2a641eecf5e4e",
+          "File": "ZoneGraphBuilder.cpp.74e9b4498de2.edits",
+          "EngineVersions": [
+            "5.9.0"
+          ]
         }
       ]
     },
@@ -74,6 +88,13 @@
             "5.8.1",
             "5.8.2",
             "5.8.3"
+          ]
+        },
+        {
+          "SourceSHA256": "89e0995abf723431f72e1a8e0a889df9ddeb2a06cae0df1be40a509f72cd74d0",
+          "File": "ZoneGraphBVTree.cpp.89e0995abf72.edits",
+          "EngineVersions": [
+            "5.9.0"
           ]
         }
       ]

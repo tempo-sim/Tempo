@@ -2,7 +2,7 @@
 
 Orientation for AI agents (and humans) working in this repository. Read this before making changes.
 
-> Tempo is a collection of **Unreal Engine 5.7 / 5.8** plugins that turn Unreal into a
+> Tempo is a collection of **Unreal Engine 5.7 / 5.8 / 5.9** plugins that turn Unreal into a
 > programmable simulator for robotics and autonomy. It is not an application — it is a set
 > of plugins that live in a host project's `Plugins/` directory (the reference host is
 > [TempoSample](https://github.com/tempo-sim/TempoSample)). The current working directory
@@ -292,6 +292,12 @@ imports but the DLL lacks is fixed there, not here. Monolithic (packaged) target
 static archives into the executable, the one copy. A TempoThirdParty release without `tempogrpc`
 is no longer supported.
 
+**The engine's Python**: never build its path by hand. UE 5.9 put the version in it
+(`Python3/3.13/<Platform>`). `TempoCore/Scripts/EnginePython.sh` (+ `.bat`) runs it for any engine, and
+`FindEnginePython.sh` prints where it is. A plugin's pre-build step, which cannot branch on the engine
+version, goes through the first, and on Windows must `call` it. UE 5.9's is Python 3.13 (3.11 before),
+so a pin in `requirements.txt` needs wheels for both.
+
 **Third-party deps**: `SyncDeps.sh` hash-verifies and downloads prebuilt gRPC (TempoCore) and
 rclcpp (TempoROS, if the project has one) from GitHub releases (`ttp_manifest.json` per dep). Not
 committed; fetched.
@@ -544,6 +550,10 @@ matrix entry.
   over the project's `DefaultEngine.ini`. On UE 5.8, a project that wants FastGeo back sets it in
   `Config/PluginOverrideEngine.ini`, which sits above plugin layers. 5.7 has no such layer.
   `FASTGEO_LABELING_NOTES.md` covers what supporting it would take.
+- **A packaged UE 5.9 Mac game that renders asserts at startup if native shader libraries are on**
+  (`bSharedMaterialNativeLibraries=True`, the default until UE 5.8). It is an engine bug with the light
+  grid shader's specialization constants, which `TempoCore/Config/Mac/MacEngine.ini` turns off. `-nullrhi` hides
+  it, so only the GPU test groups catch it.
 - **Stock CitySample doesn't compile on Clang, can't be packaged, and its packaged game crashes
   entering a car.** Its
   targets build at `BuildSettingsVersion.V7` (UE 5.8), which makes unreachable code an error on

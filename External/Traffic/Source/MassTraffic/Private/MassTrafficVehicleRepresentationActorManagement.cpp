@@ -7,6 +7,7 @@
 #include "MassTrafficFragments.h"
 #include "MassTrafficPhysics.h"
 #include "MassRepresentationSubsystem.h"
+#include "MassTrafficRepresentationSubsystem.h"
 #include "MassMovementFragments.h"
 #include "MassEntityView.h"
 #include "Components/PrimitiveComponent.h"
@@ -55,7 +56,7 @@ EMassActorSpawnRequestAction UMassTrafficVehicleRepresentationActorManagement::O
 
 	FMassEntityView EntityView(*EntityManager, MassActorSpawnRequest.MassAgent);
 
-	UMassRepresentationSubsystem* RepresentationSubsystem = EntityView.GetSharedFragmentData<FMassRepresentationSubsystemSharedFragment>().RepresentationSubsystem;
+	UMassRepresentationSubsystem* RepresentationSubsystem = UE::MassTraffic::GetRepresentationSubsystem(EntityView.GetSharedFragmentData<FMassRepresentationSubsystemSharedFragment>());
 	check(RepresentationSubsystem);
 	
 	FMassRepresentationFragment& RepresentationFragment = EntityView.GetFragmentData<FMassRepresentationFragment>();

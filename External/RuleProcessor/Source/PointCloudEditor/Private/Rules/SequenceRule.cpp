@@ -29,7 +29,7 @@ FString USequenceRule::RuleName() const
 
 FString USequenceRule::GetDefaultSlotName(SIZE_T SlotIndex) const
 {
-	return FString::Printf(TEXT("Slot %d"), SlotIndex + 1);
+	return FString::Printf(TEXT("Slot %d"), (int32)SlotIndex + 1);
 }
 
 void USequenceRule::ReportParameters(FSliceAndDiceContext& Context) const

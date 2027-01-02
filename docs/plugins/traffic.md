@@ -98,7 +98,7 @@ Yield timing is tunable per turn direction — the `NormalizedYieldCutoffLaneDis
 
 ### Engine version support
 
-The fork tracks current Unreal releases. It builds against **UE 5.7 and 5.8**; support for 5.6 and
+The fork tracks current Unreal releases. It builds against **UE 5.7, 5.8 and 5.9**; support for 5.6 and
 earlier has been removed. Where the two supported versions genuinely differ, the code is guarded on
 `ENGINE_MINOR_VERSION >= 8` — for example `MassCore`, which 5.8 split out of the MassEntity plugin.
 
