@@ -132,10 +132,15 @@ ci_files() {
     echo "Wrote $home/machine.env from the example: check it for this machine's engines."
   fi
   # Unreal Build Accelerator is off: see BuildConfiguration.xml. A file already there may hold this
-  # machine's own settings (a parallelism cap, say), so it is kept, and only checked.
+  # machine's own settings (a parallelism cap, say), so one that does is kept, and only checked. One with
+  # no settings is replaced: an empty <Configuration> is there on a machine that has already built.
   local ubt="/home/$CI_USER/.config/Unreal Engine/UnrealBuildTool"
   as_ci mkdir -p "$ubt"
-  if ! as_ci test -s "$ubt/BuildConfiguration.xml"; then
+  if ! as_ci test -s "$ubt/BuildConfiguration.xml" || as_ci python3 -c '
+import sys, xml.etree.ElementTree as ET
+try: root = ET.parse(sys.argv[1]).getroot()
+except ET.ParseError: sys.exit(1)
+sys.exit(any((e.text or "").strip() for e in root.iter()))' "$ubt/BuildConfiguration.xml"; then
     put_ci "$HERE/BuildConfiguration.xml" "$ubt/BuildConfiguration.xml"
   elif ! as_ci grep -qi '<bAllowUBAExecutor>[[:space:]]*false' "$ubt/BuildConfiguration.xml"; then
     echo "WARNING: $ubt/BuildConfiguration.xml leaves Unreal Build Accelerator on: merge in $HERE/BuildConfiguration.xml." >&2
