@@ -84,6 +84,13 @@ them with `--depth` / `--labels` / `--bboxes`, or per-camera from the Streams pa
 
 It works on Linux, macOS and Windows — rerun ships native viewers for all three.
 
+### CarlaBenchmark
+
+For [CARLA](https://carla.org) projects: one client that drives CARLA and Tempo together, and times the same
+camera and lidar through CARLA's sensors, [TempoCarlaBridge](../plugins/tempo-carla-bridge.md) and Tempo's own
+API. It needs two packaged builds of CARLA. [The guide](../guides/carla-benchmark.md) has the setup, the method
+and our results.
+
 ### Reflected API
 
 The examples above run against any Tempo sim, so they address properties by string. An example of

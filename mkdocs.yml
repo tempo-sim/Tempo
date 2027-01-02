@@ -165,6 +165,7 @@ nav:
   - Guides:
       - guides/index.md
       - guides/citysample.md
+      - guides/carla-benchmark.md
       - guides/custom-services.md
       - guides/reflected-api.md
       - guides/packaging.md
