@@ -17,7 +17,7 @@
 #include "Carla/Game/CarlaEpisode.h"
 #include "Carla/Game/CarlaGameModeBase.h"
 #include "Carla/Game/Tagger.h"
-#include "Carla/Sensor/SceneCaptureSensor.h"
+#include "Carla/Sensor/Sensor.h"
 
 #include "Engine/DataTable.h"
 #include "Engine/Level.h"
@@ -65,7 +65,7 @@ void UTempoCarlaBridgeSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	}
 	Dispatcher->Bind(*SensorFactory);
 	UE_LOG(LogTempoCarlaBridge, Log, TEXT("Added Tempo's sensors to CARLA%s"),
-		GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors() ? TEXT(", in place of its own rgb, depth, semantic_segmentation and ray_cast") : TEXT(""));
+		GetDefault<UTempoCarlaBridgeSettings>()->GetReplaceCarlaSensors() ? TEXT(", in place of its own rgb, depth and semantic_segmentation, their fisheyes, and ray_cast") : TEXT(""));
 
 	if (UTempoSensorServiceSubsystem* const Sensors = InWorld.GetSubsystem<UTempoSensorServiceSubsystem>())
 	{
@@ -78,12 +78,12 @@ void UTempoCarlaBridgeSubsystem::OnCaptureTriggered(const ASensor& Sensor)
 	bFlushNextCaptures |= Sensor.GetEpisode().GetSettings().bSynchronousMode;
 }
 
-void UTempoCarlaBridgeSubsystem::AddCamera(ASceneCaptureSensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor)
+void UTempoCarlaBridgeSubsystem::AddCamera(ASensor& Sensor, UTempoCarlaCameraComponent& Camera, bool bColor)
 {
 	Cameras.Add({ &Sensor, &Camera, bColor });
 }
 
-void UTempoCarlaBridgeSubsystem::RemoveCamera(const ASceneCaptureSensor& Sensor)
+void UTempoCarlaBridgeSubsystem::RemoveCamera(const ASensor& Sensor)
 {
 	Cameras.RemoveAll([&Sensor](const FCamera& Camera) { return Camera.Sensor.Get(/*bEvenIfPendingKill=*/true) == &Sensor; });
 }
@@ -100,7 +100,7 @@ UTempoCarlaCameraComponent& UTempoCarlaBridgeSubsystem::GetCameraToShare(UTempoC
 	for (const FCamera& Other : Cameras)
 	{
 		UTempoCarlaCameraComponent* const Component = Other.Component.Get();
-		ASceneCaptureSensor* const Sensor = Other.Sensor.Get();
+		ASensor* const Sensor = Other.Sensor.Get();
 		if (!Component || !Sensor || !Sensor->AreClientsListening() || !Component->SeesSameAs(Camera))
 		{
 			continue;

@@ -31,8 +31,8 @@ public:
 
 protected:
 	// Whether spawning CARLA's own sensor.camera.rgb, sensor.camera.depth,
-	// sensor.camera.semantic_segmentation or sensor.lidar.ray_cast spawns Tempo's sensor, so that clients
-	// need no change at all. Tempo's sensors are always also there under names of their own
+	// sensor.camera.semantic_segmentation, any of those with _fisheye, or sensor.lidar.ray_cast spawns
+	// Tempo's sensor, so that clients need no change at all. Tempo's sensors are always also there under names of their own
 	// (sensor.camera.tempo_rgb and so on). Read as a map loads.
 	UPROPERTY(EditAnywhere, Config, Category="Sensors")
 	bool bReplaceCarlaSensors = false;
