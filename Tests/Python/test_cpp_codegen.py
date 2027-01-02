@@ -39,7 +39,8 @@ FIXTURE = os.path.join(HERE, "fixtures", "mini_schema.json")
 pytestmark = pytest.mark.codegen
 
 sys.path.insert(0, PYTHON_DIR)
-from gen_naming import build_jobs, cpp_compiler_args, host_platform_name  # noqa: E402
+from gen_naming import build_jobs, client_archives, cpp_compiler_args, host_platform_name  # noqa: E402
+from prebuild_cache import PrebuildCache  # noqa: E402
 from sync_tree import sync_tree as sync  # noqa: E402
 
 DEFINES = ["GOOGLE_PROTOBUF_NO_RTTI=1", "GPR_FORBID_UNREACHABLE_CODE=1", "GRPC_ALLOW_EXCEPTIONS=0",
@@ -440,6 +441,26 @@ def test_every_enumerator_has_a_member(generated, tmp_path):
     for member in ("Enumerator0", "Enumerator1", "Enumerator1_2", "Less_Than", "Less_Than_4",
                    "Greater"):
         assert "\t{},".format(member) in header, member
+
+
+# -- the prebuild cache ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("client_name,reflected_name", [
+    ("libtempo.a", "libtempo_reflected.a"), ("tempo.lib", "tempo_reflected.lib")])
+def test_packaging_the_reflected_api_keeps_the_client_cached(tmp_path, client_name, reflected_name):
+    """Package rebuilds the reflected archive beside the client's, after the client was cached."""
+    source, lib = tmp_path / "input.proto", tmp_path / "lib"
+    lib.mkdir()
+    source.write_text("input")
+    (lib / client_name).write_bytes(b"client")
+    (lib / reflected_name).write_bytes(b"one build")
+    cache = PrebuildCache(tmp_path / "cache.json")
+    cache.update("gen_cpp_api", [source], client_archives(lib))
+
+    (lib / reflected_name).write_bytes(b"the next build")
+    assert cache.is_valid("gen_cpp_api", [source], client_archives(lib))
+    (lib / client_name).write_bytes(b"another client")
+    assert not cache.is_valid("gen_cpp_api", [source], client_archives(lib))
 
 
 # -- the RPC wrappers (gen_cpp_api.py, as the client build generated them) ---------------------------
